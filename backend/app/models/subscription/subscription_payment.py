@@ -50,6 +50,7 @@ class SubscriptionPayment(Base):
         index=True,
     )
 
+# oru id thirumba thirumba process aagaama irukka
     idempotency_key = Column(
         String(255),
         unique=True,

@@ -17,6 +17,7 @@ from app.database import Base
 class VideoHistory(Base):
     __tablename__ = "video_history"
 
+# database ;a kuuda rulse use panna table args
     __table_args__ = (
         UniqueConstraint(
             "idempotency_key",

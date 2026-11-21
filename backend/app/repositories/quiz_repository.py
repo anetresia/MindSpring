@@ -1,4 +1,4 @@
-
+# quiz table la ulla quiz images a manage panrathu
 from sqlalchemy.orm import Session
 
 from app.models.quiz import Question
