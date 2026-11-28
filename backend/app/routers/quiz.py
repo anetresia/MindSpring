@@ -23,9 +23,7 @@ from app.routers.parent import get_current_parent
 from app.schemas.quiz import QuestionCreate, QuestionUpdate
 
 from app.services import quiz_service
-from app.services import parent_service
-from app.services import child_selected_topic_service
-from app.services import lesson_service
+from app.services import lesson_access_service as access
 from app.services.subscription_service import record_activity_completion
 from app.services.groq_service import transcribe_child_voice
 
@@ -75,58 +73,12 @@ def verify_child_lesson_access(
     current_parent: User,
     child_id: int,
     lesson_id: int,
+    *,
+    check_premium: bool = True,
 ):
-    child = parent_service.get_parent_child(
-        db,
-        current_parent,
-        child_id,
-    )
-
-    if not child:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Child not found",
-        )
-
-    lesson = lesson_service.get_lesson_by_id(
-        db,
-        lesson_id,
-    )
-
-    if not lesson:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Lesson not found",
-        )
-
-    selected_topics = (
-        child_selected_topic_service.get_child_selected_topics(
-            db,
-            child_id,
-        )
-    )
-
-    lesson_is_allowed = False
-
-    for selected_topic in selected_topics:
-        lessons = lesson_service.get_lessons_by_topic(
-            db,
-            selected_topic.topic_id,
-        )
-
-        if any(
-            item.lesson_id == lesson_id
-            for item in lessons
-        ):
-            lesson_is_allowed = True
-            break
-
-    if not lesson_is_allowed:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This lesson is not available for this child",
-        )
-
+    child, lesson = access.require_child_lesson(db, current_parent.user_id, child_id, lesson_id)
+    if check_premium and lesson.is_premium:
+        access.require_premium_access(db, child, running=True)
     return child, lesson
 
 
@@ -537,11 +489,16 @@ def complete_child_voice_answers(
         # 1. Verify child and lesson access
 
         child, lesson = verify_child_lesson_access(
-            db,
-            current_parent,
-            child_id,
-            lesson_id,
+            db, current_parent, child_id, lesson_id, check_premium=False
         )
+        fingerprint = None
+        if lesson.is_premium:
+            fingerprint, stored_result = access.prepare_premium_activity(
+                db, child, lesson, idempotency_key, "voice", answers
+            )
+            if stored_result is not None:
+                return stored_result
+
 
         # 2. Only allow voice-mode children
 
@@ -785,14 +742,7 @@ def complete_child_voice_answers(
 
         # 12. Commit all records together
 
-        db.commit()
-
-        db.refresh(reward)
-        db.refresh(lesson_attempt)
-
-        # 13. Return results and rewards
-
-        return {
+        result = {
             "message": "Voice answers completed successfully",
             "score": score,
             "correct_answers": score,
@@ -803,6 +753,12 @@ def complete_child_voice_answers(
             "activity_completion": activity_completion,
             "results": results,
         }
+
+        access.save_premium_activity_result(
+            db, activity_completion["history_id"], fingerprint, result
+        )
+        db.commit()
+        return result
 
     except HTTPException:
         db.rollback()
@@ -841,12 +797,17 @@ def check_child_answers(
     try:
         # 1. Verify child and lesson access
 
-        verify_child_lesson_access(
-            db,
-            current_parent,
-            child_id,
-            lesson_id,
+        child, lesson = verify_child_lesson_access(
+            db, current_parent, child_id, lesson_id, check_premium=False
         )
+        fingerprint = None
+        if lesson.is_premium:
+            fingerprint, stored_result = access.prepare_premium_activity(
+                db, child, lesson, idempotency_key, "image", answers
+            )
+            if stored_result is not None:
+                return stored_result
+
 
         # 2. Get questions for this lesson
 
@@ -1032,14 +993,7 @@ def check_child_answers(
 
         # Commit quiz, reward, lesson attempt and credit update together
 
-        db.commit()
-
-        db.refresh(reward)
-        db.refresh(lesson_attempt)
-
-        # 10. Return checking results and rewards
-
-        return {
+        result = {
             "message": "Answers checked successfully",
             "score": score,
             "correct_answers": score,
@@ -1050,6 +1004,12 @@ def check_child_answers(
             "activity_completion": activity_completion,
             "results": results,
         }
+
+        access.save_premium_activity_result(
+            db, activity_completion["history_id"], fingerprint, result
+        )
+        db.commit()
+        return result
 
     except HTTPException:
         db.rollback()

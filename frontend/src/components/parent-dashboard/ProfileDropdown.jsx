@@ -1,9 +1,8 @@
 
 import { useState } from "react";
 import { createPortal } from "react-dom";
+import useParentProfileImage from "./useParentProfileImage";
 import "../../styles/parent-dashboard/profile-dropdown.css";
-
-const API_BASE_URL = "https://mindspring-production.up.railway.app";
 
 // SVG VECTOR ICONS
 
@@ -56,21 +55,6 @@ function getInitials(name) {
     .join("");
 }
 
-function getImageUrl(profileImage) {
-  if (!profileImage) return "";
-
-  if (
-    profileImage.startsWith("http://") ||
-    profileImage.startsWith("https://")
-  ) {
-    return profileImage;
-  }
-
-  return `${API_BASE_URL}${
-    profileImage.startsWith("/") ? "" : "/"
-  }${profileImage}`;
-}
-
 function ProfileDropdown({
   isOpen,
   onToggle,
@@ -80,11 +64,9 @@ function ProfileDropdown({
   onLogout,
   onProfileClick,
 }) {
-  const [imageError, setImageError] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
-  const imageUrl = getImageUrl(profileImage);
-  const showImage = imageUrl && !imageError;
+  const { src: imageUrl, onError: handleAvatarError } = useParentProfileImage(profileImage);
 
   const handleLogoutClick = () => {
     setShowLogoutConfirm(true);
@@ -112,11 +94,13 @@ function ProfileDropdown({
         aria-label="Open profile menu"
       >
         <span className="profile-avatar">
-          {showImage ? (
+          {imageUrl ? (
             <img
+              key={imageUrl}
               src={imageUrl}
               alt="Profile"
-              onError={() => setImageError(true)}
+              referrerPolicy="no-referrer"
+              onError={handleAvatarError}
             />
           ) : (
             getInitials(parentName)
@@ -163,11 +147,13 @@ function ProfileDropdown({
             <div className="profile-card-header">
 
               <span className="profile-card-avatar">
-                {showImage ? (
+                {imageUrl ? (
                   <img
+                    key={imageUrl}
                     src={imageUrl}
                     alt="Profile"
-                    onError={() => setImageError(true)}
+                    referrerPolicy="no-referrer"
+                    onError={handleAvatarError}
                   />
                 ) : (
                   getInitials(parentName)

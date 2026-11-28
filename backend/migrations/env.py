@@ -37,6 +37,8 @@ from app.models.child_selected_topic import ChildSelectedTopic
 from app.models.quiz import Question, ActivityResponse
 from app.models.reward_transaction import RewardTransaction
 from app.models.lesson_attempt import LessonAttempt
+from app.models.learning_session import LearningSession
+from app.models.learning_reminder_email import LearningReminderEmail
 
 # ==========================================
 # SUBSCRIPTION MODELS

@@ -15,6 +15,23 @@ function getTopicIllustration(title) {
   return null;
 }
 
+function isTemporaryVideoUrl(reference) {
+  let url;
+  try {
+    url = new URL(reference, API_URL);
+  } catch {
+    return false;
+  }
+
+  if (url.pathname.startsWith("/auth/media/")) return true;
+
+  const cloudinary = url.hostname === "cloudinary.com" || url.hostname.endsWith(".cloudinary.com");
+  return cloudinary && (
+    /\/s--[^/]+--\/|\/authenticated\/|\/download\/?$/.test(url.pathname) ||
+    url.searchParams.has("__cld_token__")
+  );
+}
+
 const emptyCategory = {
   category_name: "",
   description: "",
@@ -483,9 +500,10 @@ function AdminContent() {
     setSelectedVideo(file);
   }
 
-  async function uploadVideo(file) {
+  async function uploadVideo(file, isPremium) {
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("is_premium", isPremium ? "true" : "false");
 
     const result = await requestApi("/admin/videos/upload", {
       method: "POST",
@@ -520,7 +538,11 @@ function AdminContent() {
       let videoUrl = lessonForm.video_url.trim();
 
       if (selectedVideo) {
-        videoUrl = await uploadVideo(selectedVideo);
+        videoUrl = await uploadVideo(selectedVideo, lessonForm.is_premium);
+      }
+
+      if (isTemporaryVideoUrl(videoUrl)) {
+        throw new Error("Use the original video reference or upload a video. Temporary playback links cannot be saved.");
       }
 
       const payload = {
@@ -861,6 +883,34 @@ function AdminContent() {
     }
 
     return `${API_URL}${videoUrl.startsWith("/") ? "" : "/"}${videoUrl}`;
+  }
+
+  async function openProtectedVideo(event, lessonId) {
+    event.preventDefault();
+    setError("");
+
+    // Open during the click so the authenticated request can finish without
+    // the browser treating the preview as an unsolicited popup.
+    const preview = window.open("about:blank", "_blank");
+    if (!preview) {
+      setError("Allow pop-ups to open the video preview.");
+      return;
+    }
+    preview.opener = null;
+
+    try {
+      const lesson = await requestApi(
+        `/admin/lessons/${encodeURIComponent(lessonId)}?playback=true`
+      );
+      const playbackUrl = lesson?.video_url;
+      if (!/^\/auth\/media\/[\w.-]+$/.test(playbackUrl ?? "")) {
+        throw new Error("Protected video preview is unavailable.");
+      }
+      if (!preview.closed) preview.location.replace(getVideoUrl(playbackUrl));
+    } catch (err) {
+      preview.close();
+      setError(err.message || "Unable to open the video preview.");
+    }
   }
 
   return (
@@ -1211,13 +1261,18 @@ function AdminContent() {
                             const topic = topics.find(
                               (item) => item.topic_id === lesson.topic_id
                             );
+                            const needsProtectedPreview =
+                              lesson.is_premium || lesson.video_url?.startsWith("cloudinary:");
 
                             return (
                               <tr key={lesson.lesson_id}>
                                 <td>
                                   <strong>{lesson.title}</strong>
                                   <a
-                                    href={getVideoUrl(lesson.video_url)}
+                                    href={needsProtectedPreview ? "#" : getVideoUrl(lesson.video_url)}
+                                    onClick={needsProtectedPreview
+                                      ? (event) => openProtectedVideo(event, lesson.lesson_id)
+                                      : undefined}
                                     target="_blank"
                                     rel="noreferrer"
                                   >

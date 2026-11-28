@@ -16,6 +16,8 @@ from app.schemas.lesson import (
 from app.services import lesson_service
 from app.services import parent_service
 from app.services import child_selected_topic_service
+from app.services import lesson_access_service as access
+from app.services.media_service import is_protected_video, protected_media_url
 from app.services.subscription_service import record_video_completion
 
 
@@ -44,6 +46,7 @@ def get_lessons(
 @router.get("/{lesson_id}", response_model=LessonResponse)
 def get_lesson(
     lesson_id: int,
+    playback: bool = False,
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
@@ -55,6 +58,11 @@ def get_lesson(
             detail="Lesson not found",
         )
 
+    if playback:
+        if is_protected_video(lesson.video_url):
+            return _lesson_with_video_url(lesson, protected_media_url(lesson.video_url, admin_preview=True))
+        if lesson.is_premium:
+            raise HTTPException(409, "Premium video requires migration to protected storage.")
     return lesson
 
 
@@ -72,7 +80,10 @@ def create_lesson(
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
-    return lesson_service.create_lesson(db, lesson_data)
+    try:
+        return lesson_service.create_lesson(db, lesson_data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 # ========================================
@@ -86,11 +97,10 @@ def update_lesson(
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
-    lesson = lesson_service.update_lesson(
-        db,
-        lesson_id,
-        lesson_data,
-    )
+    try:
+        lesson = lesson_service.update_lesson(db, lesson_id, lesson_data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
     if not lesson:
         raise HTTPException(
@@ -178,7 +188,43 @@ def get_child_topic_lessons(
         topic_id,
     )
 
-    return lessons
+    return [
+        _lesson_with_video_url(lesson, _child_playback_url(lesson, child))
+        for lesson in lessons
+    ]
+
+
+def _lesson_with_video_url(lesson, video_url):
+    return LessonResponse.model_validate(lesson).model_copy(update={"video_url": video_url})
+
+
+def _child_playback_url(lesson, child):
+    if lesson.is_premium:
+        return ""
+    if is_protected_video(lesson.video_url):
+        return protected_media_url(
+            lesson.video_url, child_context=(child.parent_id, child.child_id, lesson.lesson_id, None)
+        )
+    return lesson.video_url
+
+
+@router.get("/child/{child_id}/lessons/{lesson_id}/playback", response_model=LessonResponse)
+def get_child_lesson_playback(
+    child_id: int,
+    lesson_id: int,
+    db: Session = Depends(get_db),
+    current_parent: User = Depends(get_current_parent),
+):
+    child, lesson = access.require_child_lesson(db, current_parent.user_id, child_id, lesson_id)
+    if not lesson.is_premium:
+        return _lesson_with_video_url(lesson, _child_playback_url(lesson, child))
+    subscription_id = access.require_premium_access(db, child)
+    if not is_protected_video(lesson.video_url):
+        raise HTTPException(409, "Premium video requires migration to protected storage.")
+    url = protected_media_url(
+        lesson.video_url, child_context=(current_parent.user_id, child_id, lesson_id, subscription_id)
+    )
+    return _lesson_with_video_url(lesson, url)
 
 
 # ========================================
@@ -222,6 +268,8 @@ def complete_child_video(
         )
 
     try:
+        if lesson.is_premium:
+            access.authorize_video_completion(db, child, lesson, idempotency_key)
         result = record_video_completion(
             db=db,
             parent_id=current_parent.user_id,
@@ -237,6 +285,10 @@ def complete_child_video(
             "message": "Video completion recorded successfully",
             "video_completion": result,
         }
+
+    except HTTPException:
+        db.rollback()
+        raise
 
     except ValueError as error:
         db.rollback()

@@ -1,15 +1,19 @@
 
-from datetime import datetime
+import logging
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.child import Child
+from app.models.learning_reminder_email import LearningReminderEmail
 from app.models.learning_session import LearningSession
 from app.models.subscription.notification import Notification
 
 
 TIMEZONE = ZoneInfo("Asia/Colombo")
+logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_SECONDS = 10
 MAX_HEARTBEAT_GAP_SECONDS = 30
@@ -155,6 +159,38 @@ def update_learning_notifications(
         session.limit_reached = True
 
 
+def queue_learning_reminders(db, session, previous_remaining, remaining):
+    thresholds = [
+        (threshold, next_threshold)
+        for threshold, next_threshold in ((300, 60), (60, 0))
+        if previous_remaining > threshold >= remaining > next_threshold
+    ]
+    if not thresholds:
+        return
+
+    # Persist the timer and dashboard changes outside the email savepoint.
+    db.flush()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        with db.begin_nested():
+            for threshold, next_threshold in thresholds:
+                existing = (
+                    db.query(LearningReminderEmail.id)
+                    .filter_by(learning_session_id=session.session_id, threshold=threshold)
+                    .first()
+                )
+                if existing is None:
+                    db.add(LearningReminderEmail(
+                        learning_session_id=session.session_id,
+                        threshold=threshold,
+                        status="pending",
+                        available_at=now,
+                        expires_at=now + timedelta(seconds=remaining - next_threshold),
+                    ))
+    except SQLAlchemyError:
+        logger.warning("Could not queue learning reminder for session %s", session.session_id)
+
+
 # =========================================================
 # ADD ELAPSED LEARNING TIME
 # =========================================================
@@ -196,6 +232,7 @@ def add_elapsed_time(
         session,
         child.daily_learning_limit,
     )
+    queue_learning_reminders(db, session, remaining, limit_seconds - session.total_seconds)
 
 
 # =========================================================

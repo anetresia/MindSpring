@@ -10,6 +10,7 @@ import {
   verifyParentOtp,
   resendParentOtp,
   googleLogin,
+  withoutProtectedProfileImage,
 } from "../api";
 
 function Register({ isOpen, onClose, onLoginClick }) {
@@ -299,7 +300,7 @@ function Register({ isOpen, onClose, onLoginClick }) {
 
       // Save Google login details
       localStorage.setItem("access_token", result.access_token);
-      localStorage.setItem("user", JSON.stringify(result.user));
+      localStorage.setItem("user", JSON.stringify(withoutProtectedProfileImage(result.user)));
 
       setSuccess("Google account connected successfully!");
 

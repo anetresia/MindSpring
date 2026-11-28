@@ -26,6 +26,7 @@ import AdminContent from "./pages/AdminContent";
 import AdminParents from "./pages/AdminParents";
 import AdminChildren from "./pages/AdminChildren";
 import AdminSubscriptions from "./pages/AdminSubscriptions";
+import AdminTransactions from "./pages/AdminTransactions";
 import AdminContact from "./pages/AdminContact";
 
 // ========================================
@@ -202,6 +203,11 @@ function App() {
           <Route
             path="/admin-subscriptions"
             element={<AdminSubscriptions />}
+          />
+
+          <Route
+            path="/admin-transactions"
+            element={<AdminTransactions />}
           />
 
           {/* CONTACT MESSAGES */}

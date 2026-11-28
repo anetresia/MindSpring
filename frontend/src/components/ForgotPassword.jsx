@@ -1,10 +1,9 @@
 
 import { useState } from "react";
+import { API_URL } from "../api";
 
 import logo from "../assets/mindspring-logo.png";
 import "../styles/forgot-password.css";
-
-const API_URL = "https://mindspring-production.up.railway.app";
 
 function ForgotPassword({ onClose, onBackToLogin }) {
   const [step, setStep] = useState(1);

@@ -597,7 +597,6 @@ async def stripe_webhook(
                     SubscriptionPayment.provider_payment_id
                     == checkout_session_id,
                 )
-                .with_for_update()
                 .first()
             )
 
@@ -625,7 +624,6 @@ async def stripe_webhook(
                     ParentSubscription.parent_id
                     == payment.parent_id,
                 )
-                .with_for_update()
                 .first()
             )
 
@@ -663,6 +661,7 @@ async def stripe_webhook(
                 amount_total=session.get("amount_total"),
                 currency=session.get("currency"),
                 payment_status=session.get("payment_status"),
+                parent_id=int(parent_id),
             )
 
             db.commit()

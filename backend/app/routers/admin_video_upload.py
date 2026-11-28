@@ -1,35 +1,26 @@
 
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import (
     APIRouter,
     UploadFile,
     File,
+    Form,
     HTTPException,
     Depends,
+    Request,
 )
+from starlette.concurrency import run_in_threadpool
 
 from app.routers.auth import get_current_admin
+from app.services.media_service import upload_media
 
 
 router = APIRouter(
     prefix="/admin/videos",
     tags=["Admin Video Upload"],
-)
-
-
-# ==========================================
-# VIDEO UPLOAD DIRECTORY
-# ==========================================
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-VIDEO_DIR = BASE_DIR / "uploads" / "videos"
-
-VIDEO_DIR.mkdir(
-    parents=True,
-    exist_ok=True,
 )
 
 
@@ -47,9 +38,15 @@ CHUNK_SIZE = 1024 * 1024  # 1 MB
 
 @router.post("/upload", status_code=201)
 async def upload_video(
+    request: Request,
     file: UploadFile = File(...),
     current_admin=Depends(get_current_admin),
+    is_premium: Literal["true", "false", ""] | None = Form(None),
 ):
+    # A missing boolean Form field is parsed as an unchecked checkbox.
+    # Only one explicit, validated "false" may make an asset public.
+    if len((await request.form()).getlist("is_premium")) > 1:
+        raise HTTPException(422, "Provide only one is_premium value.")
 
     if not file.filename:
         raise HTTPException(
@@ -66,39 +63,15 @@ async def upload_video(
         )
 
     filename = f"{uuid.uuid4().hex}.mp4"
-    file_path = VIDEO_DIR / filename
-
     total_size = 0
-    first_chunk = True
 
     try:
-        with file_path.open("wb") as buffer:
-
-            while True:
-                chunk = await file.read(CHUNK_SIZE)
-
-                if not chunk:
-                    break
-
-                # Check MP4 file signature (ftyp box)
-                if first_chunk:
-                    first_chunk = False
-
-                    if len(chunk) < 8 or chunk[4:8] != b"ftyp":
-                        raise HTTPException(
-                            status_code=400,
-                            detail="Invalid MP4 video file",
-                        )
-
-                total_size += len(chunk)
-
-                if total_size > MAX_FILE_SIZE:
-                    raise HTTPException(
-                        status_code=413,
-                        detail="Video size must be below 200 MB",
-                    )
-
-                buffer.write(chunk)
+        while chunk := await file.read(CHUNK_SIZE):
+            if not total_size and (len(chunk) < 8 or chunk[4:8] != b"ftyp"):
+                raise HTTPException(status_code=400, detail="Invalid MP4 video file")
+            total_size += len(chunk)
+            if total_size > MAX_FILE_SIZE:
+                raise HTTPException(status_code=413, detail="Video size must be below 200 MB")
 
         if total_size == 0:
             raise HTTPException(
@@ -106,16 +79,16 @@ async def upload_video(
                 detail="Uploaded video is empty",
             )
 
-    except Exception:
-        if file_path.exists():
-            file_path.unlink()
-        raise
-
+        await file.seek(0)
+        video_url = await run_in_threadpool(
+            upload_media, file.file, filename, folder="videos",
+            resource_type="video", protected=is_premium != "false", chunked=total_size > 100_000_000,
+        )
     finally:
         await file.close()
 
     return {
         "message": "Video uploaded successfully",
         "filename": filename,
-        "video_url": f"/uploads/videos/{filename}",
+        "video_url": video_url,
     }

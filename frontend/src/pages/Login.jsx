@@ -6,7 +6,7 @@ import { GoogleLogin } from "@react-oauth/google";
 import logo from "../assets/mindspring-logo.png";
 import "../styles/login.css";
 
-import { loginParent, googleLogin } from "../api";
+import { loginParent, googleLogin, withoutProtectedProfileImage } from "../api";
 import ForgotPassword from "../components/ForgotPassword";
 
 function Login({ onClose, onSwitchToRegister }) {
@@ -62,7 +62,7 @@ function Login({ onClose, onSwitchToRegister }) {
       }
 
       const user = {
-        ...result.user,
+        ...withoutProtectedProfileImage(result.user),
         role: userRole,
       };
 

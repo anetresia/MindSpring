@@ -1,11 +1,11 @@
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Ban, Check, Clock, CreditCard, Crown, Pencil, Plus, Users } from "lucide-react";
 
 import AdminSidebar from "../components/admin/AdminSidebar";
 import AdminHeader from "../components/admin/AdminHeader";
 
-import { API_URL, getAdminParent, getAuthHeaders } from "../api";
+import { API_URL, getAdminParent, getAdminTransactions, getAuthHeaders } from "../api";
 import welcomeArt from "../assets/subscription-welcome.png";
 import totalArt from "../assets/subscription-total-plans.png";
 import activeArt from "../assets/subscription-active.png";
@@ -177,6 +177,7 @@ function AdminSubscriptions() {
   const [planFilters, setPlanFilters] = useState({ search: "", status: "" });
   const [subscriberFilters, setSubscriberFilters] = useState({ search: "", status: "" });
   const [paymentFilters, setPaymentFilters] = useState({ search: "", status: "" });
+  const [paymentHistory, setPaymentHistory] = useState([]);
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -310,6 +311,15 @@ function AdminSubscriptions() {
       setSubscriberData(data);
     } catch (err) {
       setError(err.message || "Unable to load subscribers.");
+    }
+  }
+
+  async function loadPaymentHistory() {
+    try {
+      const data = await getAdminTransactions();
+      setPaymentHistory(data.transactions);
+    } catch (err) {
+      setError(err.message || "Unable to load payment history.");
     }
   }
 
@@ -592,50 +602,9 @@ function AdminSubscriptions() {
   // PAYMENT HISTORY
   // ========================================
 
-  const paymentHistory = useMemo(() => {
-    const result = [];
-
-    (subscribers ?? []).forEach((subscriber) => {
-      const payments =
-        subscriber.payment_history ||
-        subscriber.payments ||
-        [];
-
-      if (Array.isArray(payments) && payments.length > 0) {
-        payments.forEach((payment) => {
-          result.push({
-            ...payment,
-            parent_name:
-              payment.parent_name || subscriber.parent?.name || "-",
-            parent_email:
-              payment.parent_email || subscriber.parent?.email || "-",
-            plan_name:
-              payment.plan_name || subscriber.plan?.plan_name || "-",
-          });
-        });
-      } else if (subscriber.latest_payment) {
-        result.push({
-          ...subscriber.latest_payment,
-          parent_name: subscriber.parent?.name || "-",
-          parent_email: subscriber.parent?.email || "-",
-          plan_name: subscriber.plan?.plan_name || "-",
-        });
-      }
-    });
-
-    return result.sort((a, b) => {
-      return (
-        new Date(b.created_at || 0).getTime() -
-        new Date(a.created_at || 0).getTime()
-      );
-    });
-  }, [subscribers]);
-
-  const paymentStatuses = [...new Set(paymentHistory.map((payment) =>
-    payment.payment_status || payment.status
-  ).filter(Boolean))].sort();
+  const paymentStatuses = [...new Set(paymentHistory.map((payment) => payment.status))].sort();
   const visiblePayments = paymentHistory.filter((payment) =>
-    (!paymentFilters.status || (payment.payment_status || payment.status) === paymentFilters.status) &&
+    (!paymentFilters.status || payment.status === paymentFilters.status) &&
     matchesSearch(paymentFilters.search, [
       payment.parent_name, payment.parent_email, payment.plan_name,
       payment.payment_id, payment.provider, payment.currency,
@@ -646,13 +615,15 @@ function AdminSubscriptions() {
   // REFRESH CURRENT TAB
   // ========================================
 
-  async function refreshCurrentTab() {
+  async function refreshCurrentTab(tab = activeTab) {
     setLoading(true);
     setError("");
 
     try {
-      if (activeTab === "plans") {
+      if (tab === "plans") {
         await loadPlans();
+      } else if (tab === "payments") {
+        await loadPaymentHistory();
       } else {
         await loadSubscribers();
       }
@@ -752,7 +723,7 @@ function AdminSubscriptions() {
                   aria-pressed={activeTab === "payments"}
                   onClick={() => {
                     setActiveTab("payments");
-                    setError("");
+                    refreshCurrentTab("payments");
                   }}
                 >
                   <CreditCard aria-hidden="true" /> Payment History
@@ -908,7 +879,7 @@ function AdminSubscriptions() {
                   <button
                     type="button"
                     className="admin-sub-primary-btn"
-                    onClick={refreshCurrentTab}
+                    onClick={() => refreshCurrentTab()}
                   >
                     ↻ Refresh
                   </button>
@@ -1066,7 +1037,7 @@ function AdminSubscriptions() {
                   <button
                     type="button"
                     className="admin-sub-primary-btn"
-                    onClick={refreshCurrentTab}
+                    onClick={() => refreshCurrentTab()}
                   >
                     ↻ Refresh
                   </button>
@@ -1108,26 +1079,8 @@ function AdminSubscriptions() {
                       </thead>
 
                       <tbody>
-                        {visiblePayments.map((payment, index) => {
-                          const amount =
-                            payment.amount_lkr ??
-                            payment.amount ??
-                            payment.total_amount ??
-                            0;
-
-                          const status =
-                            payment.payment_status ||
-                            payment.status ||
-                            "Unknown";
-
-                          return (
-                            <tr
-                              key={
-                                payment.payment_id ||
-                                payment.id ||
-                                index
-                              }
-                            >
+                        {visiblePayments.map((payment) => (
+                            <tr key={payment.payment_id}>
                               <td>
                                 <strong>
                                   {payment.parent_name || "-"}
@@ -1141,24 +1094,19 @@ function AdminSubscriptions() {
                               <td>{payment.plan_name || "-"}</td>
 
                               <td>
-                                {payment.currency} {formatPrice(amount)}
+                                {payment.currency} {formatPrice(payment.amount_lkr)}
                               </td>
                               <td>{payment.provider || "—"}</td>
 
                               <td>
                                 <span
                                   className={`admin-plan-status ${
-                                    String(status).toUpperCase() ===
-                                    "SUCCEEDED" ||
-                                    String(status).toUpperCase() ===
-                                    "SUCCESS" ||
-                                    String(status).toUpperCase() ===
-                                    "PAID"
+                                    payment.status === "SUCCESS"
                                       ? "status-active"
                                       : "status-inactive"
                                   }`}
                                 >
-                                  {getStatus(status)}
+                                  {getStatus(payment.status)}
                                 </span>
                               </td>
 
@@ -1167,14 +1115,9 @@ function AdminSubscriptions() {
                               </td>
                               <td>{formatDate(payment.verified_at)}</td>
 
-                              <td>
-                                {payment.payment_id ||
-                                  payment.id ||
-                                  "-"}
-                              </td>
+                              <td>{payment.payment_id}</td>
                             </tr>
-                          );
-                        })}
+                        ))}
                       </tbody>
                     </table>
                   </div>

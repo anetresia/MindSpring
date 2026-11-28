@@ -1,1 +1,10 @@
 mindspring_railway_import.sql
+# Local database backups and recovery transfers
+.phase7-backup-transfer/
+*.sql
+*.sql.*
+*.dump
+*.dump.*
+*.bak
+*.backup
+rollback-manifest.json

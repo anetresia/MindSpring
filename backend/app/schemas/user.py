@@ -6,8 +6,11 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    field_serializer,
     field_validator,
 )
+
+from app.services.media_service import profile_image_url
 
 
 # Parent Registration
@@ -102,3 +105,7 @@ class UserResponse(BaseModel):
     phone: Optional[str] = None
     profile_image: Optional[str] = None
     created_at: datetime
+
+    @field_serializer("profile_image")
+    def serialize_profile_image(self, value: str | None) -> str | None:
+        return profile_image_url(value)

@@ -1,0 +1,198 @@
+.parent-transactions {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: clamp(16px, 3vw, 32px);
+  color: #542b91;
+  background: linear-gradient(135deg, #fff4fc, #f9eaff, #fff0fa);
+  border-radius: 20px;
+}
+
+.parent-transactions h2 {
+  margin: 0 0 20px;
+  color: #35108c;
+}
+
+.parent-transactions-scroll,
+.parent-transactions-state {
+  margin: 0;
+  background: #fff;
+  border: 1px solid #e4d3fb;
+  border-radius: 16px;
+}
+
+.parent-transactions-scroll {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.parent-transactions-state {
+  padding: 20px;
+}
+
+.parent-transactions-state button,
+.parent-transaction-action {
+  padding: 8px 16px;
+  border: 1px solid #cdb2f2;
+  border-radius: 12px;
+  background: #f7efff;
+  color: #35108c;
+  font: inherit;
+  cursor: pointer;
+}
+
+.parent-transaction-action:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.parent-transactions table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.parent-transactions th,
+.parent-transactions td {
+  padding: 12px clamp(10px, 1.3vw, 18px);
+  border-bottom: 1px solid #eee4fa;
+  white-space: nowrap;
+}
+
+.parent-transactions thead {
+  background: #f7efff;
+}
+
+.parent-transactions tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.parent-transaction-status {
+  display: inline-block;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #f1eafa;
+  color: #542b91;
+  font-size: 0.875em;
+  font-weight: 700;
+}
+
+.parent-transaction-status:is([data-status="SUCCESS"], [data-status="ACTIVE"]) {
+  background: #def6e9;
+  color: #176241;
+}
+
+.parent-transaction-status[data-status="PENDING"] {
+  background: #fff2c8;
+  color: #754a08;
+}
+
+.parent-transaction-status[data-status="FAILED"] {
+  background: #ffe4eb;
+  color: #96234a;
+}
+
+.parent-subscription-confirmation {
+  box-sizing: border-box;
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: clamp(20px, 5vw, 32px);
+  border: 1px solid #e4d3fb;
+  border-radius: 24px;
+  background: linear-gradient(145deg, #fff8fc, #fcf5ff);
+  box-shadow: 0 20px 64px #35108c38;
+  color: #542b91;
+  font-family: inherit;
+}
+
+.parent-subscription-confirmation::backdrop {
+  background: #25113d99;
+}
+
+.parent-subscription-confirmation h2 {
+  margin: 14px 0 8px;
+  color: #35108c;
+}
+
+.parent-subscription-confirmation p {
+  margin: 0 0 16px;
+  line-height: 1.5;
+}
+
+.parent-subscription-confirmation-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 16px;
+  background: #eee1ff;
+  color: #5012b8;
+}
+
+.parent-subscription-confirmation[data-action="cancel"] .parent-subscription-confirmation-icon {
+  background: #ffe4ef;
+  color: #a0165d;
+}
+
+.parent-subscription-confirmation-plan {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid #e4d3fb;
+  border-radius: 14px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.parent-subscription-confirmation-error {
+  color: #96234a;
+  overflow-wrap: anywhere;
+}
+
+.parent-subscription-confirmation-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.parent-subscription-confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.parent-subscription-confirmation-actions button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid #cdb2f2;
+  border-radius: 12px;
+  background: #fff;
+  color: #35108c;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.parent-subscription-confirmation-actions button:last-child {
+  border-color: transparent;
+  background: linear-gradient(115deg, #5012b8, #a01670);
+  color: #fff;
+}
+
+.parent-subscription-confirmation-actions button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .parent-subscription-confirmation-progress svg {
+    animation: parent-subscription-confirmation-spin 0.9s linear infinite;
+  }
+}
+
+@keyframes parent-subscription-confirmation-spin {
+  to { transform: rotate(360deg); }
+}

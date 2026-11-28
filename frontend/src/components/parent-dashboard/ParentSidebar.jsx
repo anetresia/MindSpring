@@ -1,4 +1,5 @@
 import logo from "../../assets/mindspring-logo.png";
+import { ReceiptText } from "lucide-react";
 import "../../styles/parent-dashboard/parent-sidebar.css";
 
 function ParentSidebar({
@@ -12,6 +13,7 @@ function ParentSidebar({
     { name: "My Children", icon: "🧒" },
     { name: "Rewards", icon: "⭐" },
     { name: "Subscription", icon: "👑" },
+    { name: "Transactions", icon: <ReceiptText size={20} aria-hidden="true" /> },
   ];
 
   return (

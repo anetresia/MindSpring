@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { API_URL } from "../api";
 
 import heroBg from "../assets/hero-bg.png";
 import aboutBg from "../assets/about-bg.png";
@@ -32,6 +33,24 @@ const categories = [
 ];
 
 function Landing({ onRegisterClick }) {
+  const watchVideoRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const watchVideo = watchVideoRef.current;
+    const getStarted = watchVideo.parentElement.querySelector(".btn-primary");
+
+    function matchButtonSize() {
+      const { width, height } = getStarted.getBoundingClientRect();
+      watchVideo.style.setProperty("--watch-button-width", `${width}px`);
+      watchVideo.style.setProperty("--watch-button-height", `${height}px`);
+    }
+
+    matchButtonSize();
+    const observer = new ResizeObserver(matchButtonSize);
+    observer.observe(getStarted, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
+
   const [contactData, setContactData] = useState({
     name: "",
     email: "",
@@ -74,7 +93,7 @@ function Landing({ onRegisterClick }) {
     setContactLoading(true);
 
     try {
-      const response = await fetch("https://mindspring-production.up.railway.app/contact/", {
+      const response = await fetch(`${API_URL}/contact/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -152,6 +171,7 @@ function Landing({ onRegisterClick }) {
             </button>
 
             <a
+              ref={watchVideoRef}
               href="#about"
               className="hero-watch-button"
               onClick={(event) => {

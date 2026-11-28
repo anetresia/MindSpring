@@ -2,6 +2,7 @@
 from sqlalchemy import (
     Column,
     Integer,
+    JSON,
     String,
     ForeignKey,
     Boolean,
@@ -88,6 +89,9 @@ class VideoHistory(Base):
         String(255),
         nullable=False,
     )
+
+    activity_request_hash = Column(String(64), nullable=True)
+    activity_result = Column(JSON(none_as_null=True), nullable=True)
 
     created_at = Column(
         DateTime,

@@ -1,5 +1,5 @@
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Sparkles, Star, X } from "lucide-react";
 
 import {
@@ -13,6 +13,7 @@ import {
   getChildRewards,
   getChildSelectedTopics,
   getChildTopicLessons,
+  getChildLessonPlayback,
   getChildLessonQuestions,
   completeChildVideo,
   checkChildAnswers,
@@ -47,6 +48,27 @@ function getLessonIllustration(lesson, topic) {
   return learningBook;
 }
 
+function isProtectedPlaybackUrl(value) {
+  try {
+    const url = new URL(value, API_URL);
+    return url.origin === new URL(API_URL).origin &&
+      /^\/auth\/media\/[\w.-]+$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function playbackExpiresAt(source) {
+  try {
+    // Used only to schedule renewal. The backend validates the token.
+    const payload = new URL(source).pathname.split(".")[1];
+    const { exp } = JSON.parse(atob(payload.replaceAll("-", "+").replaceAll("_", "/")));
+    return Number.isFinite(exp) ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 function ChildLearning() {
   const { childId } = useParams();
   const location = useLocation();
@@ -56,10 +78,18 @@ function ChildLearning() {
   const rewardsDialogRef = useRef(null);
   const attemptKeyRef = useRef(null);
   const videoEndedRef = useRef(false);
+  const activitySetupRef = useRef(null);
+  const activitySubmissionRef = useRef(null);
+  const videoRef = useRef(null);
+  const playbackRequestRef = useRef(null);
+  const playbackResumeRef = useRef(null);
+  const lastRenewalPositionRef = useRef(null);
+  const blockedAttemptRef = useRef(null);
 
   // Learning timer refs
   const timerStartedRef = useRef(false);
-  const timerStartRequestRef = useRef(false);
+  const timerStartRequestRef = useRef(null);
+  const timerStopRequestRef = useRef(null);
   const timerLockedRef = useRef(false);
   const leavingLearningRef = useRef(false);
   const previousRemainingSecondsRef = useRef(null);
@@ -104,12 +134,22 @@ function ChildLearning() {
 
   const [selectedTopic, setSelectedTopic] = useState(null);
   const [currentLesson, setCurrentLesson] = useState(null);
+  const [playback, setPlayback] = useState(null);
+  const [playbackLoading, setPlaybackLoading] = useState(false);
+  const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const needsProtectedPlayback = Boolean(
+    currentLesson?.is_premium || isProtectedPlaybackUrl(currentLesson?.video_url)
+  );
+  const protectedSource = playback?.childId === childId &&
+    playback?.lessonId === currentLesson?.lesson_id ? playback.url : "";
   const [questions, setQuestions] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [lessonsLoading, setLessonsLoading] = useState(false);
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const [checkingAnswers, setCheckingAnswers] = useState(false);
+  const [activityRetry, setActivityRetry] = useState(null);
+  const [submissionLocked, setSubmissionLocked] = useState(false);
 
   const [videoCompleted, setVideoCompleted] = useState(false);
   const [selectedAnswers, setSelectedAnswers] = useState({});
@@ -139,6 +179,7 @@ function ChildLearning() {
   // ========================================
 
   async function processVoiceAnswer(questionId, audioBlob) {
+    if (activityUnavailable()) return;
     if (!audioBlob || audioBlob.size === 0) {
       setVoiceErrors((previous) => ({
         ...previous,
@@ -148,6 +189,7 @@ function ChildLearning() {
     }
 
     const lessonId = currentLesson?.lesson_id;
+    const attempt = attemptKeyRef.current;
 
     if (!lessonId) return;
 
@@ -171,7 +213,7 @@ function ChildLearning() {
         audioBlob
       );
 
-      if (currentLesson?.lesson_id !== lessonId) return;
+      if (attempt !== attemptKeyRef.current || activityUnavailable()) return;
 
       const result = response?.data || response;
 
@@ -220,15 +262,15 @@ function ChildLearning() {
         );
 
       if (allQuestionsAnswered) {
-        await submitVoiceAnswersAutomatically(
-          updatedVoiceAnswers,
-          questions,
-          lessonId
-        );
+        await submitActivity("voice", questions.map((question) => ({
+          question_id: question.question_id,
+          transcript: updatedVoiceAnswers[question.question_id],
+        })));
       }
       // Wrong answers are recorded too, so the next unanswered question
       // appears automatically without asking the child to retry.
     } catch (err) {
+      if (attempt !== attemptKeyRef.current || handleProtectedAccessError(err)) return;
       setVoiceErrors((previous) => ({
         ...previous,
         [questionId]:
@@ -236,50 +278,10 @@ function ChildLearning() {
           "Unable to check your voice answer. Please try again.",
       }));
     } finally {
-      setVoiceCheckingQuestionId(null);
+      if (attempt === attemptKeyRef.current) setVoiceCheckingQuestionId(null);
     }
   }
 
-  async function submitVoiceAnswersAutomatically(
-    completedVoiceAnswers,
-    currentQuestions,
-    lessonId
-  ) {
-    if (checkingAnswers || learningLimitReached) return;
-
-    try {
-      setCheckingAnswers(true);
-      setQuestionError("");
-
-      if (!attemptKeyRef.current) {
-        attemptKeyRef.current = createAttemptKey();
-      }
-
-      const answers = currentQuestions.map((question) => ({
-        question_id: question.question_id,
-        transcript: completedVoiceAnswers[question.question_id],
-      }));
-
-      const response = await checkChildVoiceCompletion(
-        childId,
-        lessonId,
-        answers,
-        attemptKeyRef.current
-      );
-
-      if (currentLesson?.lesson_id !== lessonId) return;
-
-      const resultData = response?.data || response;
-      setAnswerResults(resultData);
-    } catch (err) {
-      setQuestionError(
-        err.message ||
-          "Unable to save your voice answers. Please try again."
-      );
-    } finally {
-      setCheckingAnswers(false);
-    }
-  }
 
   // ========================================
   // VOICE - START RECORDING
@@ -288,8 +290,9 @@ function ChildLearning() {
   async function startVoiceRecording(questionId) {
     if (
       answerResults ||
+      activitySubmissionRef.current ||
       checkingAnswers ||
-      learningLimitReached ||
+      activityUnavailable() ||
       recordingQuestionId ||
       voiceCheckingQuestionId ||
       voiceAnswers[questionId] ||
@@ -312,6 +315,7 @@ function ChildLearning() {
       return;
     }
 
+    const attempt = attemptKeyRef.current;
     try {
       setVoiceErrors((previous) => ({
         ...previous,
@@ -326,6 +330,10 @@ function ChildLearning() {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
       });
+      if (attempt !== attemptKeyRef.current || activityUnavailable()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
 
       mediaStreamRef.current = stream;
 
@@ -448,11 +456,7 @@ function ChildLearning() {
   // ========================================
 
   function stopLearningMedia() {
-    const video = document.querySelector(
-      ".child-learning-main-video"
-    );
-
-    video?.pause();
+    videoRef.current?.pause();
 
     const recorder = mediaRecorderRef.current;
 
@@ -493,6 +497,8 @@ function ChildLearning() {
     setLearningLimitReached(true);
     setRemainingSeconds(0);
     setTimerPopup(null);
+    playbackRequestRef.current?.abort();
+    setPlayback(null);
     stopLearningMedia();
     void handleBackToDashboard();
   }
@@ -501,25 +507,27 @@ function ChildLearning() {
   // LEARNING TIMER - START
   // ========================================
 
-  async function handleVideoPlay(event) {
-    if (timerLockedRef.current || leavingLearningRef.current) {
-      event.currentTarget.pause();
-      return;
-    }
+  function ensureLearningTimer() {
+    if (timerLockedRef.current || leavingLearningRef.current) return false;
+    if (timerStartedRef.current) return true;
+    if (timerStartRequestRef.current) return timerStartRequestRef.current;
 
-    if (timerStartedRef.current || timerStartRequestRef.current) return;
-
-    timerStartRequestRef.current = true;
-
-    try {
+    const request = (async () => {
+      if (timerStopRequestRef.current) await timerStopRequestRef.current;
+      if (activityUnavailable()) return false;
       const response = await startLearningSession(childId);
+      if (leavingLearningRef.current || timerStartRequestRef.current !== request) {
+        if (response.is_active) stopLearningSessionOnExit(childId);
+        return false;
+      }
 
       const remaining = getRemainingLearningSeconds(response);
 
       if (response.limit_reached || remaining === 0) {
         finishDailyLearning();
-        return;
+        return false;
       }
+      if (!response.is_active) throw new Error("Unable to start your learning timer.");
 
       timerStartedRef.current = true;
       setTimerStarted(true);
@@ -528,20 +536,39 @@ function ChildLearning() {
         setRemainingSeconds(remaining);
         previousRemainingSecondsRef.current = remaining;
       }
+      return true;
+    })().finally(() => {
+      if (timerStartRequestRef.current === request) timerStartRequestRef.current = null;
+    });
+    timerStartRequestRef.current = request;
+    return request;
+  }
+
+  async function handleVideoPlay(event) {
+    const video = event.currentTarget;
+    if (activityUnavailable() || (needsProtectedPlayback && playbackRequestRef.current)) {
+      video.pause();
+      return;
+    }
+    try {
+      if (!(await ensureLearningTimer())) video.pause();
     } catch (err) {
-      setError(
-        err.message || "Unable to start your learning timer."
-      );
-
-      const video = document.querySelector(
-        ".child-learning-main-video"
-      );
-
-      video?.pause();
-    } finally {
-      timerStartRequestRef.current = false;
+      if (!handleProtectedAccessError(err)) {
+        setError(err.message || "Unable to start your learning timer.");
+      }
+      video.pause();
     }
   }
+
+  const handleHeartbeatError = useEffectEvent((error) => {
+    if (!handleProtectedAccessError(error)) {
+      console.error("Learning timer heartbeat failed:", error);
+    }
+  });
+
+  const handleInactiveHeartbeat = useEffectEvent(() => {
+    handleProtectedAccessError({ status: 403, message: "Your learning session is no longer active." });
+  });
 
   // ========================================
   // LEARNING TIMER - HEARTBEAT
@@ -564,11 +591,12 @@ function ChildLearning() {
 
         if (response.limit_reached || newRemainingSeconds === 0) {
           finishDailyLearning();
-        } else if (newRemainingSeconds !== null) {
-          setRemainingSeconds(newRemainingSeconds);
+        } else {
+          if (newRemainingSeconds !== null) setRemainingSeconds(newRemainingSeconds);
+          if (response.is_active === false) handleInactiveHeartbeat();
         }
       } catch (err) {
-        console.error("Learning timer heartbeat failed:", err);
+        if (active) handleHeartbeatError(err);
       }
     }, 10000);
 
@@ -637,6 +665,8 @@ function ChildLearning() {
 
     return () => {
       window.removeEventListener("pagehide", handlePageHide);
+      playbackRequestRef.current?.abort();
+      timerStartRequestRef.current = null;
 
       if (timerStartedRef.current) {
         stopLearningSessionOnExit(childId);
@@ -647,6 +677,8 @@ function ChildLearning() {
   // ========================================
   // LOAD CHILD AND TOPICS
   // ========================================
+
+  const resetLoadedLesson = useEffectEvent(resetQuestionData);
 
   useEffect(() => {
     let active = true;
@@ -699,6 +731,7 @@ function ChildLearning() {
         const firstGroup = availableTopicGroups[0];
 
         if (active) {
+          resetLoadedLesson();
           setChild(childData);
           setTopics(topicData);
           setTopicLessonGroups(availableTopicGroups);
@@ -712,6 +745,7 @@ function ChildLearning() {
             videoEndedRef.current = false;
           } else {
             setCurrentLesson(null);
+            attemptKeyRef.current = null;
           }
         }
       } catch (err) {
@@ -797,6 +831,18 @@ function ChildLearning() {
   // ========================================
 
   function resetQuestionData() {
+    activitySetupRef.current = null;
+    activitySubmissionRef.current = null;
+    setActivityRetry(null);
+    setSubmissionLocked(false);
+    playbackRequestRef.current?.abort();
+    playbackRequestRef.current = null;
+    playbackResumeRef.current = null;
+    lastRenewalPositionRef.current = null;
+    blockedAttemptRef.current = null;
+    setPlayback(null);
+    setPlaybackLoading(false);
+    setPlaybackBlocked(false);
     // Stop an active recording when changing lesson/topic.
     const recorder = mediaRecorderRef.current;
 
@@ -885,6 +931,129 @@ function ChildLearning() {
     }
   }
 
+  function activityUnavailable() {
+    return timerLockedRef.current || leavingLearningRef.current ||
+      (blockedAttemptRef.current !== null && blockedAttemptRef.current === attemptKeyRef.current);
+  }
+
+  function handleProtectedAccessError(err, playbackRequest = false) {
+    if (!needsProtectedPlayback || ![401, 403, 404, 409].includes(err.status)) return false;
+    if (!playbackRequest && err.status === 404 && !/^(Child|Lesson) not found\.?$/i.test(err.message)) return false;
+    if (err.message === "Voice answering is not enabled for this child") return false;
+    if (err.status === 409 && !playbackRequest && err.message !== "This attempt belongs to a different subscription.") {
+      return false;
+    }
+    if (err.status === 403 && /daily learning limit reached/i.test(err.message)) {
+      finishDailyLearning();
+      return true;
+    }
+    blockedAttemptRef.current = attemptKeyRef.current;
+    playbackRequestRef.current?.abort();
+    setPlaybackBlocked(true);
+    setPlayback(null);
+    setShowRewardsPopup(false);
+    stopLearningMedia();
+    if (timerStartedRef.current) {
+      timerStartedRef.current = false;
+      setTimerStarted(false);
+      const stop = stopLearningSession(childId)
+        .catch(() => stopLearningSessionOnExit(childId))
+        .finally(() => {
+          if (timerStopRequestRef.current === stop) timerStopRequestRef.current = null;
+        });
+      timerStopRequestRef.current = stop;
+    }
+    setError(err.message || "This lesson is no longer available.");
+    return true;
+  }
+
+  async function requestProtectedPlayback() {
+    if (!needsProtectedPlayback || activityUnavailable() || playbackRequestRef.current) return;
+
+    const attempt = attemptKeyRef.current;
+    const lessonId = currentLesson.lesson_id;
+    const controller = new AbortController();
+    playbackRequestRef.current = controller;
+    setPlaybackLoading(true);
+    setError("");
+    const isCurrent = () => !controller.signal.aborted &&
+      attempt === attemptKeyRef.current && !activityUnavailable() && !videoEndedRef.current;
+
+    try {
+      const response = await getChildLessonPlayback(childId, lessonId, controller.signal);
+      if (!isCurrent()) return;
+      if (!isProtectedPlaybackUrl(response?.video_url)) {
+        throw new Error("Protected video playback is unavailable.");
+      }
+      // Assigning the source can immediately request bytes, even before Play.
+      if (!(await ensureLearningTimer()) || !isCurrent()) return;
+      setPlayback((previous) => ({
+        childId,
+        lessonId,
+        url: getVideoSource(response.video_url),
+        version: (previous?.version ?? 0) + 1,
+      }));
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (!handleProtectedAccessError(err, true)) {
+        setPlayback(null);
+        setError(err.message || "Unable to load your video. Please try again.");
+      }
+    } finally {
+      if (playbackRequestRef.current === controller) {
+        playbackRequestRef.current = null;
+        setPlaybackLoading(false);
+      }
+    }
+  }
+
+  function handleProtectedVideoError(event) {
+    if (activityUnavailable() || videoEndedRef.current || playbackRequestRef.current) return;
+    const video = event.currentTarget;
+    const position = video.currentTime || playbackResumeRef.current?.position || 0;
+    playbackResumeRef.current = {
+      position,
+      playing: !video.paused || Boolean(playbackResumeRef.current?.playing),
+    };
+    video.pause();
+    if (lastRenewalPositionRef.current !== null && position <= lastRenewalPositionRef.current + 0.5) {
+      setPlayback(null);
+      setError("Unable to reload your video. Please try again.");
+      return;
+    }
+    lastRenewalPositionRef.current = position;
+    void requestProtectedPlayback();
+  }
+
+  const renewPlaybackBeforeExpiry = useEffectEvent(() => {
+    const video = videoRef.current;
+    if (!video || activityUnavailable() || videoEndedRef.current || playbackRequestRef.current) return;
+    playbackResumeRef.current = { position: video.currentTime, playing: !video.paused };
+    video.pause();
+    void requestProtectedPlayback();
+  });
+
+  useEffect(() => {
+    if (!protectedSource || videoCompleted || learningLimitReached) return;
+    const expiresAt = playbackExpiresAt(protectedSource);
+    if (expiresAt === null) return;
+    const delay = expiresAt - Date.now() - 3000;
+    // An already-expired response or a badly skewed device clock should not
+    // continually replace the source. Media errors can still trigger renewal.
+    if (delay <= 1000) return;
+    const timeout = window.setTimeout(() => renewPlaybackBeforeExpiry(), delay);
+    return () => window.clearTimeout(timeout);
+  }, [protectedSource, playback?.version, videoCompleted, learningLimitReached]);
+
+  function restoreProtectedVideoPosition(event) {
+    const resume = playbackResumeRef.current;
+    if (!resume || activityUnavailable()) return;
+    const video = event.currentTarget;
+    playbackResumeRef.current = null;
+    video.currentTime = Number.isFinite(video.duration) ? Math.min(resume.position, video.duration) : resume.position;
+    if (resume.playing) void video.play().catch(() => { /* Native Play remains available. */ });
+  }
+
   // ========================================
   // QUESTION IMAGE URL
   // ========================================
@@ -903,126 +1072,124 @@ function ChildLearning() {
   // VIDEO COMPLETION AND LOAD QUESTIONS
   // ========================================
 
-  async function handleVideoEnded() {
-    if (
-      !currentLesson ||
-      videoCompleted ||
-      videoEndedRef.current ||
-      learningLimitReached
-    ) {
-      return;
-    }
-
-    const lessonId = currentLesson.lesson_id;
-
-    if (!attemptKeyRef.current) {
-      attemptKeyRef.current = createAttemptKey();
-    }
-
-    const idempotencyKey = attemptKeyRef.current;
-
+  function handleVideoEnded() {
+    if (!currentLesson || videoEndedRef.current || activityUnavailable()) return;
+    attemptKeyRef.current ||= createAttemptKey();
     videoEndedRef.current = true;
+    void prepareActivity("video");
+  }
+
+  async function prepareActivity(stage) {
+    const attempt = attemptKeyRef.current;
+    if (!attempt || activitySetupRef.current || activityUnavailable()) return;
+
+    activitySetupRef.current = attempt;
+    const lessonId = currentLesson.lesson_id;
+    const isCurrent = () => attempt === attemptKeyRef.current && !activityUnavailable();
+    setQuestionsLoading(true);
+    setQuestionError("");
+    setActivityRetry(null);
 
     try {
-      setQuestions([]);
-      setSelectedAnswers({});
-      setAnswerResults(null);
-      setQuestionError("");
-      setQuestionsLoading(true);
+      if (stage === "video") {
+        const response = await completeChildVideo(childId, lessonId, attempt);
+        if (!isCurrent()) return;
+        if (response?.video_completion?.video_completed !== true) {
+          throw Object.assign(new Error("Unable to confirm video completion."), { status: 502 });
+        }
+        setVideoCompleted(true);
+        stage = "questions";
+      }
 
-      setVoiceFeedback({});
-      setVoiceErrors({});
-      setVoiceAnswers({});
-
-      await completeChildVideo(
-        childId,
-        lessonId,
-        idempotencyKey
-      );
-
-      setVideoCompleted(true);
-
-      const response = await getChildLessonQuestions(
-        childId,
-        lessonId
-      );
-
-      const questionData = Array.isArray(response)
+      const response = await getChildLessonQuestions(childId, lessonId);
+      if (!isCurrent()) return;
+      const data = Array.isArray(response)
         ? response
-        : response?.data || response?.questions || [];
-
-      const sortedQuestions = [...questionData].sort(
-        (a, b) =>
-          (a.question_order || 0) -
-          (b.question_order || 0)
-      );
-
-      setCurrentLesson((current) => {
-        if (current?.lesson_id !== lessonId) return current;
-
-        setQuestions(sortedQuestions);
-        return current;
-      });
+        : response?.data || response?.questions;
+      if (!Array.isArray(data)) {
+        throw Object.assign(new Error("Unable to load activity questions."), { status: 502 });
+      }
+      setQuestions([...data].sort((a, b) => (a.question_order || 0) - (b.question_order || 0)));
     } catch (err) {
-      videoEndedRef.current = false;
-
-      setQuestionError(
-        err.message ||
-          "Unable to record video completion or load questions."
-      );
+      if (!isCurrent() || handleProtectedAccessError(err)) return;
+      if (canRetryActivityRequest(err)) setActivityRetry(stage);
+      setQuestionError(err.message || "Unable to load your activity. Please try again.");
     } finally {
-      setQuestionsLoading(false);
+      if (activitySetupRef.current === attempt) {
+        activitySetupRef.current = null;
+        setQuestionsLoading(false);
+      }
     }
   }
 
-  // ========================================
-  // AUTOMATIC ANSWER CHECKING
-  // ========================================
+  function canRetryActivityRequest(error) {
+    return error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500;
+  }
 
-  async function submitAnswersAutomatically(
-    updatedAnswers,
-    currentQuestions
-  ) {
-    if (
-      !currentLesson ||
-      checkingAnswers ||
-      learningLimitReached
-    ) {
-      return;
-    }
+  async function submitActivity(mode, answers) {
+    if (!videoCompleted || !attemptKeyRef.current || activitySubmissionRef.current || activityUnavailable()) return;
+    const submission = {
+      attempt: attemptKeyRef.current,
+      lessonId: currentLesson.lesson_id,
+      submit: mode === "voice" ? checkChildVoiceCompletion : checkChildAnswers,
+      answers,
+      sending: false,
+      settled: false,
+    };
+    activitySubmissionRef.current = submission;
+    setSubmissionLocked(true);
+    await sendActivity(submission);
+  }
 
-    const lessonId = currentLesson.lesson_id;
+  async function sendActivity(submission) {
+    if (!submission || submission.sending || submission.settled || activityUnavailable() ||
+        submission !== activitySubmissionRef.current || submission.attempt !== attemptKeyRef.current) return;
+    const isCurrent = () => submission === activitySubmissionRef.current &&
+      submission.attempt === attemptKeyRef.current && !activityUnavailable();
+
+    submission.sending = true;
+    setCheckingAnswers(true);
+    setQuestionError("");
+    setActivityRetry(null);
 
     try {
-      setCheckingAnswers(true);
-      setQuestionError("");
-
-      const answers = currentQuestions.map((question) => ({
-        question_id: question.question_id,
-        selected_answer: updatedAnswers[question.question_id],
-      }));
-
-      if (!attemptKeyRef.current) {
-        attemptKeyRef.current = createAttemptKey();
+      const response = await submission.submit(childId, submission.lessonId, submission.answers, submission.attempt);
+      if (!isCurrent()) return;
+      const result = response?.data || response;
+      if (!Array.isArray(result?.results)) {
+        throw Object.assign(new Error("Unable to confirm activity completion."), { status: 502 });
       }
-
-      const response = await checkChildAnswers(
-        childId,
-        lessonId,
-        answers,
-        attemptKeyRef.current
-      );
-
-      if (currentLesson?.lesson_id !== lessonId) return;
-
-      const resultData = response?.data || response;
-      setAnswerResults(resultData);
+      submission.settled = true;
+      setAnswerResults(result);
     } catch (err) {
-      setQuestionError(
-        err.message || "Unable to check answers. Please try again."
-      );
+      if (!isCurrent() || handleProtectedAccessError(err)) return;
+      if (canRetryActivityRequest(err)) {
+        // Only premium activity submission can replay a committed response.
+        if (currentLesson.is_premium) {
+          setActivityRetry("submission");
+        } else {
+          submission.settled = true;
+          setQuestionError("Unable to confirm whether your activity was saved. Check your learning progress before trying again.");
+          return;
+        }
+      } else if (err.status === 400 || err.status === 422) {
+        activitySubmissionRef.current = null;
+        setSubmissionLocked(false);
+      } else {
+        submission.settled = true;
+      }
+      setQuestionError(err.message || "Unable to save your activity. Please try again.");
     } finally {
-      setCheckingAnswers(false);
+      submission.sending = false;
+      if (submission.attempt === attemptKeyRef.current) setCheckingAnswers(false);
+    }
+  }
+
+  function retryActivity() {
+    if (activityRetry === "submission") {
+      void sendActivity(activitySubmissionRef.current);
+    } else if (activityRetry) {
+      void prepareActivity(activityRetry);
     }
   }
 
@@ -1033,8 +1200,9 @@ function ChildLearning() {
   function handleAnswerSelect(questionId, optionId) {
     if (
       answerResults ||
+      activitySubmissionRef.current ||
       checkingAnswers ||
-      learningLimitReached ||
+      activityUnavailable() ||
       recordingQuestionId ||
       voiceCheckingQuestionId
     ) {
@@ -1055,7 +1223,10 @@ function ChildLearning() {
       );
 
     if (allQuestionsAnswered) {
-      submitAnswersAutomatically(updatedAnswers, questions);
+      void submitActivity("image", questions.map((question) => ({
+        question_id: question.question_id,
+        selected_answer: updatedAnswers[question.question_id],
+      })));
     }
   }
 
@@ -1098,6 +1269,9 @@ function ChildLearning() {
   async function handleBackToDashboard() {
     if (leavingLearningRef.current) return;
     leavingLearningRef.current = true;
+    playbackRequestRef.current?.abort();
+    videoRef.current?.pause();
+    setPlayback(null);
 
     const recorder = mediaRecorderRef.current;
 
@@ -1269,20 +1443,40 @@ function ChildLearning() {
               </div>
 
               <video
-                key={currentLesson.lesson_id}
+                key={`${currentLesson.lesson_id}:${playback?.version ?? 0}`}
+                ref={videoRef}
                 className="child-learning-main-video"
-                controls
+                controls={!needsProtectedPlayback || Boolean(protectedSource)}
                 preload="metadata"
                 playsInline
+                src={needsProtectedPlayback ? protectedSource || undefined : undefined}
                 onPlay={handleVideoPlay}
                 onEnded={handleVideoEnded}
+                onError={needsProtectedPlayback && protectedSource ? handleProtectedVideoError : undefined}
+                onLoadedMetadata={needsProtectedPlayback ? restoreProtectedVideoPosition : undefined}
               >
-                <source
-                  src={getVideoSource(currentLesson.video_url)}
-                  type="video/mp4"
-                />
+                {!needsProtectedPlayback && (
+                  <source
+                    src={getVideoSource(currentLesson.video_url)}
+                    type="video/mp4"
+                  />
+                )}
                 Your browser does not support video playback.
               </video>
+              {needsProtectedPlayback && !protectedSource && !playbackBlocked && !learningLimitReached && (
+                <button
+                  type="button"
+                  className="child-learning-back-btn"
+                  disabled={playbackLoading}
+                  onClick={() => {
+                    lastRenewalPositionRef.current = null;
+                    if (!playbackResumeRef.current) playbackResumeRef.current = { position: 0, playing: true };
+                    void requestProtectedPlayback();
+                  }}
+                >
+                  {playbackLoading ? "Loading video…" : "Start video"}
+                </button>
+              )}
 
               <div className="child-learning-video-description">
                 <div>
@@ -1299,13 +1493,14 @@ function ChildLearning() {
 
             {/* ACTIVITY */}
 
+            {!playbackBlocked && !learningLimitReached && (
             <aside className="child-learning-questions-section learning-panel">
               <div className="child-learning-questions-heading">
                 <span>🌸</span>
                 <h3>Activity</h3>
               </div>
 
-              {!videoCompleted && (
+              {!videoCompleted && !questionsLoading && !questionError && (
                 <div className="child-learning-empty-questions">
                   <span>📋</span>
                   <p>
@@ -1314,18 +1509,22 @@ function ChildLearning() {
                 </div>
               )}
 
-              {videoCompleted && questionsLoading && (
+              {questionsLoading && (
                 <div className="child-learning-empty-questions">
                   <span>⏳</span>
                   <p>Loading your activity...</p>
                 </div>
               )}
 
-              {videoCompleted &&
-                !questionsLoading &&
+              {!questionsLoading &&
                 questionError && (
-                  <div className="child-learning-warning">
-                    {questionError}
+                  <div className="child-learning-warning" role="alert">
+                    <span>{questionError}</span>
+                    {activityRetry && (
+                      <button type="button" className="child-learning-back-btn" onClick={retryActivity}>
+                        Try again
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -1426,6 +1625,7 @@ function ChildLearning() {
                                   disabled={
                                     isVoiceMode ||
                                     Boolean(answerResults) ||
+                                    submissionLocked ||
                                     checkingAnswers ||
                                     learningLimitReached ||
                                     Boolean(recordingQuestionId) ||
@@ -1484,6 +1684,7 @@ function ChildLearning() {
                                   }
                                   disabled={
                                     Boolean(answerResults) ||
+                                    submissionLocked ||
                                     checkingAnswers ||
                                     learningLimitReached ||
                                     Boolean(recordingQuestionId) ||
@@ -1562,6 +1763,7 @@ function ChildLearning() {
                   </div>
                 )}
             </aside>
+            )}
           </section>
         )}
 

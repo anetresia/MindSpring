@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Baby, Crown, LayoutGrid, Mail, Menu, Play, Users, X } from "lucide-react";
+import { Baby, CreditCard, Crown, LayoutGrid, Mail, Menu, Play, Users, X } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import sidebarArt from "../../assets/parent-sidebar-bg.png";
 import mindspringLogo from "../../assets/mindspring-logo.png";
@@ -124,6 +124,17 @@ function AdminSidebar({ illustrated = false }) {
         >
           <span aria-hidden="true">{illustrated ? <Crown /> : "♛"}</span>
           Subscription Management
+        </NavLink>
+
+        <NavLink
+          to="/admin-transactions"
+          onClick={closeMenu}
+          className={({ isActive }) =>
+            `admin-nav-link ${isActive ? "active" : ""}`
+          }
+        >
+          <span aria-hidden="true"><CreditCard /></span>
+          Transaction Management
         </NavLink>
 
         <NavLink

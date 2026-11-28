@@ -1,10 +1,51 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CalendarDays, Check, Clock, Mail, MailOpen, RefreshCw, Search, Send } from "lucide-react";
 import AdminSidebar from "../components/admin/AdminSidebar";
 import AdminHeader from "../components/admin/AdminHeader";
 import { API_URL, getAuthHeaders } from "../api";
 import "../styles/admin/admin-contact.css";
+
+const emailStatusLabels = {
+  accepted: "Accepted by mail server",
+  failed: "Email failed",
+  sending: "Sending",
+  uncertain: "Outcome uncertain",
+  unknown: "Historical status unknown",
+};
+
+const deliveryReasons = {
+  attempt_in_progress: "An email attempt is already in progress.",
+  stale_reply_revision: "Another admin changed this reply. Reopen the message before editing or resending.",
+  cooldown: "Wait until the next eligible retry time.",
+  rate_limit: "This message has reached its daily resend limit.",
+  attempt_limit: "This reply has reached its attempt limit.",
+  smtp_configuration: "Email configuration or authentication needs attention.",
+  recipient_rejected: "The mail server rejected the recipient.",
+  smtp_rejected: "The mail server rejected the email.",
+  database_outcome_unconfirmed: "The request outcome could not be confirmed. Check the saved email status.",
+};
+
+async function requestApi(path, options = {}) {
+  const response = await fetch(`${API_URL}${path}`, {
+    ...options,
+    headers: {
+      ...getAuthHeaders(true),
+      ...(options.headers || {}),
+    },
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.detail;
+    const message = typeof detail === "string"
+      ? detail
+      : deliveryReasons[detail?.reason] || "The request could not be completed.";
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
 
 function AdminContact() {
   const [messages, setMessages] = useState([]);
@@ -15,43 +56,35 @@ function AdminContact() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const replyInFlight = useRef(false);
+  const resendRequest = useRef(null);
+  const mutationVersion = useRef(0);
+  const [draftRevision, setDraftRevision] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  async function requestApi(path, options = {}) {
-    const response = await fetch(`${API_URL}${path}`, {
-      ...options,
-      headers: {
-        ...getAuthHeaders(true),
-        ...(options.headers || {}),
-      },
-    });
-
-    const data = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      let message = "Something went wrong.";
-
-      if (typeof data?.detail === "string") {
-        message = data.detail;
-      } else if (Array.isArray(data?.detail)) {
-        message = data.detail.map((item) => item.msg).join(", ");
+  const loadMessages = useCallback(async (background = false) => {
+    const version = mutationVersion.current;
+    try {
+      if (!background) {
+        setLoading(true);
+        setError("");
       }
 
-      throw new Error(message);
-    }
-
-    return data;
-  }
-
-  async function loadMessages() {
-    try {
-      setLoading(true);
-      setError("");
-
       const data = await requestApi("/admin/contact-messages/");
+      if (version !== mutationVersion.current) return;
 
       const list = Array.isArray(data) ? data : [];
+      const pending = resendRequest.current;
+      if (pending) {
+        const updated = list.find((item) => item.id === pending.id);
+        if (updated && (
+          updated.reply_revision !== pending.revision ||
+          (updated.email_attempt_count > pending.count && updated.email_status !== "sending")
+        )) {
+          resendRequest.current = null;
+        }
+      }
       setMessages(list);
 
       setSelectedMessage((previous) => {
@@ -63,40 +96,70 @@ function AdminContact() {
       });
     } catch (err) {
       console.error("Contact messages loading error:", err);
-      setError(err.message || "Unable to load contact messages.");
+      if (!background) setError(err.message || "Unable to load contact messages.");
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    loadMessages();
-  }, []);
+    const timer = setTimeout(() => loadMessages(), 0);
+    return () => clearTimeout(timer);
+  }, [loadMessages]);
+
+  useEffect(() => {
+    if (!selectedMessage || saving) return;
+    const { email_status: status, retry_available_at: retryAt } = selectedMessage;
+    if (status !== "sending" && !retryAt) return;
+    const delay = status === "sending"
+      ? 5000
+      : Math.max(1000, new Date(retryAt).getTime() - Date.now());
+    const timer = setInterval(() => {
+      if (!replyInFlight.current) loadMessages(true);
+    }, delay);
+    return () => clearInterval(timer);
+  }, [loadMessages, saving, selectedMessage]);
 
   function openMessage(message) {
     setSelectedMessage(message);
     setReply(message.admin_reply || "");
+    setDraftRevision(message.reply_revision ?? null);
     setError("");
     setSuccess("");
+  }
+
+  function applyReplyResult(messageId, result, changes) {
+    const updateMessage = (message) => {
+      if (message?.id !== messageId || message.reply_revision > result.reply_revision) {
+        return message;
+      }
+      return { ...message, ...result, ...changes };
+    };
+    setMessages((previous) => previous.map(updateMessage));
+    setSelectedMessage(updateMessage);
   }
 
   async function handleReplySubmit(event) {
     event.preventDefault();
 
-    if (!selectedMessage) return;
+    if (!selectedMessage || replyInFlight.current) return;
 
     if (!reply.trim()) {
       setError("Please enter a reply.");
       return;
     }
 
+    const messageId = selectedMessage.id;
+    replyInFlight.current = true;
+    mutationVersion.current += 1;
+
     try {
       setSaving(true);
       setError("");
       setSuccess("");
 
-      await requestApi(
-        `/admin/contact-messages/${selectedMessage.id}/reply`,
+      const result = await requestApi(
+        `/admin/contact-messages/${messageId}/reply`,
         {
           method: "PUT",
           headers: {
@@ -104,26 +167,67 @@ function AdminContact() {
           },
           body: JSON.stringify({
             admin_reply: reply.trim(),
+            reply_revision: draftRevision,
           }),
         }
       );
 
-      setSuccess("Reply sent successfully.");
+      if (result?.skipped) {
+        setSuccess("This reply was already saved. No new email was attempted.");
+      } else if (result?.email_status === "accepted") {
+        setSuccess("Reply saved and email accepted by the mail server.");
+      } else if (result?.email_status === "failed") {
+        setError("Reply saved, but email delivery failed.");
+      } else {
+        setError("Email delivery status could not be confirmed.");
+      }
 
-      await loadMessages();
-
-      setSelectedMessage((previous) => {
-        const updated = messages.find(
-          (item) => item.id === previous?.id
-        );
-
-        return updated
-          ? { ...updated, admin_reply: reply.trim(), status: "Replied" }
-          : previous;
-      });
+      if (result?.contact_message_id === messageId) {
+        applyReplyResult(messageId, result);
+        setDraftRevision(result.reply_revision);
+      }
     } catch (err) {
       setError(err.message || "Unable to send reply.");
+      await loadMessages(true);
     } finally {
+      replyInFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function handleResendEmail() {
+    if (!selectedMessage?.can_resend || replyInFlight.current) return;
+    const { id, reply_revision: revision, email_attempt_count: count } = selectedMessage;
+    replyInFlight.current = true;
+    mutationVersion.current += 1;
+    setSaving(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      if (resendRequest.current?.id !== id || resendRequest.current?.revision !== revision) {
+        resendRequest.current = { id, revision, count, key: crypto.randomUUID() };
+      }
+      const result = await requestApi(`/admin/contact-messages/${id}/reply/resend-email`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": resendRequest.current.key,
+        },
+        body: JSON.stringify({ reply_revision: revision }),
+      });
+      if (result.attempt_status !== "sending") resendRequest.current = null;
+      if (result.reply_revision === revision) {
+        applyReplyResult(id, result);
+      } else {
+        await loadMessages(true);
+      }
+    } catch (err) {
+      if (err.status && err.status < 500) resendRequest.current = null;
+      setError(err.message || "Unable to confirm the resend outcome.");
+      await loadMessages(true);
+    } finally {
+      replyInFlight.current = false;
       setSaving(false);
     }
   }
@@ -226,8 +330,8 @@ function AdminContact() {
                 <button
                   type="button"
                   className="contact-refresh-btn"
-                  onClick={loadMessages}
-                  disabled={loading}
+                  onClick={() => loadMessages()}
+                  disabled={loading || saving}
                 >
                   <RefreshCw aria-hidden="true" /> Refresh
                 </button>
@@ -261,6 +365,7 @@ function AdminContact() {
                       }`}
                       aria-pressed={selectedMessage?.id === message.id}
                       onClick={() => openMessage(message)}
+                      disabled={saving}
                     >
                       <span className="contact-avatar" aria-hidden="true">
                         {(message.name || "?").charAt(0).toUpperCase()}
@@ -340,6 +445,33 @@ function AdminContact() {
                               {formatDate(selectedMessage.replied_at)}
                             </small>
                           )}
+                          {emailStatusLabels[selectedMessage.email_status] && (
+                            <div aria-live="polite">
+                              <p>{emailStatusLabels[selectedMessage.email_status]}</p>
+                              <p>Recorded attempts: {selectedMessage.email_attempt_count}</p>
+                              {selectedMessage.last_email_attempt_at && (
+                                <p>Last attempt: {formatDate(selectedMessage.last_email_attempt_at)}</p>
+                              )}
+                              {selectedMessage.smtp_accepted_at && (
+                                <p>Accepted: {formatDate(selectedMessage.smtp_accepted_at)}</p>
+                              )}
+                              {selectedMessage.retry_available_at && (
+                                <p>Next retry: {formatDate(selectedMessage.retry_available_at)}</p>
+                              )}
+                              {deliveryReasons[selectedMessage.reason] && (
+                                <p>{deliveryReasons[selectedMessage.reason]}</p>
+                              )}
+                              {(selectedMessage.can_resend || selectedMessage.retry_available_at) && (
+                                <button
+                                  type="button"
+                                  onClick={handleResendEmail}
+                                  disabled={saving || !selectedMessage.can_resend}
+                                >
+                                  Resend Email
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -363,6 +495,7 @@ function AdminContact() {
                           rows={3}
                           maxLength={5000}
                           required
+                          disabled={saving || selectedMessage.email_status === "sending"}
                         />
 
                         <div className="contact-reply-actions">
@@ -370,7 +503,11 @@ function AdminContact() {
 
                           <button
                             type="submit"
-                            disabled={saving || !reply.trim()}
+                            disabled={
+                              saving || !reply.trim() ||
+                              selectedMessage.email_status === "sending" ||
+                              (draftRevision !== null && draftRevision !== selectedMessage.reply_revision)
+                            }
                           >
                             <Send aria-hidden="true" />
                             {saving

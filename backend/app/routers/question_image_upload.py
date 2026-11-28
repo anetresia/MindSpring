@@ -1,4 +1,5 @@
 
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,28 +10,16 @@ from fastapi import (
     HTTPException,
     UploadFile,
 )
+from starlette.concurrency import run_in_threadpool
 
 from app.models.user import User
 from app.routers.auth import get_current_admin
+from app.services.media_service import upload_media
 
 
 router = APIRouter(
     prefix="/admin/quizzes",
     tags=["Admin Quiz Image Upload"],
-)
-
-
-# ==========================================
-# IMAGE UPLOAD DIRECTORY
-# ==========================================
-
-APP_DIR = Path(__file__).resolve().parents[1]
-
-QUESTION_UPLOAD_DIR = APP_DIR / "uploads" / "questions"
-
-QUESTION_UPLOAD_DIR.mkdir(
-    parents=True,
-    exist_ok=True,
 )
 
 
@@ -67,7 +56,10 @@ async def upload_question_image(
         )
 
     # Read image content
-    image_data = await file.read(MAX_FILE_SIZE + 1)
+    try:
+        image_data = await file.read(MAX_FILE_SIZE + 1)
+    finally:
+        await file.close()
 
     # Check file size
     if len(image_data) > MAX_FILE_SIZE:
@@ -102,20 +94,14 @@ async def upload_question_image(
     # Generate a unique filename
     filename = f"{uuid4().hex}{original_extension}"
 
-    file_path = QUESTION_UPLOAD_DIR / filename
-
-    # Save image
-    try:
-        file_path.write_bytes(image_data)
-    except OSError:
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to save question image.",
+    with BytesIO(image_data) as stream:
+        image_url = await run_in_threadpool(
+            upload_media, stream, filename, folder="questions", resource_type="image",
         )
 
     # Return saved image URL
     return {
         "message": "Question image uploaded successfully.",
-        "image_url": f"/uploads/questions/{filename}",
+        "image_url": image_url,
         "filename": filename,
     }

@@ -1,7 +1,9 @@
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Baby, ChartNoAxesColumnIncreasing, Layers, Play, RefreshCw, Users } from "lucide-react";
+import {
+  Baby, Ban, ChartNoAxesColumnIncreasing, CreditCard, Layers, Play, Users, Wallet,
+} from "lucide-react";
 
 import AdminSidebar from "../components/admin/AdminSidebar";
 import AdminHeader from "../components/admin/AdminHeader";
@@ -11,6 +13,7 @@ import {
   getAdminLessons,
   getAdminLifeSkillTopics,
   getAdminParents,
+  getAdminSubscriptionOverview,
 } from "../api";
 
 import welcomeArt from "../assets/hero-bg.png";
@@ -27,10 +30,22 @@ const statCards = [
   { label: "Registered Children", theme: "lavender", icon: Baby, art: childArt, load: getAdminChildren },
 ];
 
+const subscriptionCards = [
+  { key: "total_paid_subscribers", label: "Total paid subscribers", theme: "purple", icon: Users },
+  { key: "active_paid_subscribers", label: "Active paid subscribers", theme: "pink", icon: CreditCard },
+  { key: "cancelled_subscriptions", label: "Cancelled subscriptions", theme: "peach", icon: Ban },
+  { key: "total_revenue_lkr", label: "Gross successful-payment revenue", theme: "lavender", icon: Wallet },
+];
+
+const revenueFormat = new Intl.NumberFormat("en-LK", {
+  style: "currency", currency: "LKR", currencyDisplay: "code",
+});
+
 function AdminDashboard() {
   const navigate = useNavigate();
 
   const [totals, setTotals] = useState([]);
+  const [subscriptionOverview, setSubscriptionOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -39,7 +54,10 @@ function AdminDashboard() {
     setError("");
 
     try {
-      const results = await Promise.allSettled(statCards.map(({ load }) => load()));
+      const [overview, ...results] = await Promise.allSettled([
+        getAdminSubscriptionOverview(),
+        ...statCards.map(({ load }) => load()),
+      ]);
       const counts = results.map((result) => {
         if (result.status !== "fulfilled") return null;
         if (Array.isArray(result.value)) return result.value.length;
@@ -49,7 +67,8 @@ function AdminDashboard() {
       });
 
       setTotals(counts);
-      if (counts.includes(null)) {
+      setSubscriptionOverview(overview.status === "fulfilled" ? overview.value : null);
+      if (counts.includes(null) || overview.status === "rejected") {
         setError("Some dashboard totals could not be loaded. Select Refresh to try again.");
       }
     } finally {
@@ -119,6 +138,31 @@ function AdminDashboard() {
                 <img className="admin-stat-art" src={art} alt="" />
               </div>
             ))}
+          </section>
+
+          <section aria-labelledby="admin-subscription-overview" aria-busy={loading}>
+            <div className="admin-overview-heading">
+              <span className="admin-overview-icon"><Wallet aria-hidden="true" /></span>
+              <div>
+                <h2 id="admin-subscription-overview">Subscription overview</h2>
+                <p>All-time totals with the current active paid subscriber count.</p>
+              </div>
+            </div>
+            <div className="admin-stat-grid">
+              {subscriptionCards.map(({ key, label, theme, icon: Icon }) => {
+                const value = subscriptionOverview?.[key];
+                return (
+                  <div key={key} className={`admin-stat-card stat-card-${theme}`}>
+                    <div className="admin-stat-icon"><Icon aria-hidden="true" /></div>
+                    <p>{label}</p>
+                    <strong className="admin-stat-total">
+                      {loading ? "?" : value == null ? <span>Unavailable</span>
+                        : key === "total_revenue_lkr" ? revenueFormat.format(value) : value}
+                    </strong>
+                  </div>
+                );
+              })}
+            </div>
           </section>
 
           <section className="admin-quick-panel">

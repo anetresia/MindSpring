@@ -184,18 +184,26 @@ section {
 }
 
 .hero-watch-button {
+    --original-watch-height: 65px;
     display: inline-flex;
+    flex: none;
     align-items: center;
     justify-content: center;
-    gap: 10px;
-    padding: 13px 25px;
+    gap: 7px;
+    box-sizing: border-box;
+    width: var(--watch-button-width, auto);
+    height: var(--watch-button-height, auto);
+    /* Preserve the original flex row height and vertical alignment. */
+    margin-block: max(0px, calc((var(--original-watch-height) - var(--watch-button-height, var(--original-watch-height))) / 2));
+    padding: 0 4px;
     border: 2px solid #f5dff7;
     border-radius: 35px;
     color: #24108e;
     background: white;
     font-size: 17px;
     font-weight: 900;
-    transition: all 0.3s ease;
+    white-space: nowrap;
+    transition: color 0.3s ease, transform 0.3s ease, box-shadow 0.3s ease;
 }
 
 .hero-watch-button:hover {
@@ -206,8 +214,9 @@ section {
 
 .watch-play-icon {
     display: flex;
+    min-width: 0;
     width: 35px;
-    height: 35px;
+    aspect-ratio: 1;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
@@ -991,15 +1000,18 @@ section {
         margin-top: 18px;
     }
 
-    .hero-buttons .btn,
-    .hero-watch-button {
+    .hero-buttons .btn {
         padding: 11px 16px;
+        font-size: 13px;
+    }
+
+    .hero-watch-button {
+        --original-watch-height: 55px;
         font-size: 13px;
     }
 
     .watch-play-icon {
         width: 29px;
-        height: 29px;
         font-size: 12px;
     }
 
@@ -1217,10 +1229,15 @@ section {
         gap: 8px;
     }
 
-    .hero-buttons .btn,
-    .hero-watch-button {
+    .hero-buttons .btn {
         gap: 6px;
         padding: 10px 11px;
+        font-size: 12px;
+    }
+
+    .hero-watch-button {
+        --original-watch-height: 53px;
+        gap: 4px;
         font-size: 12px;
     }
 

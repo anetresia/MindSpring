@@ -1,9 +1,8 @@
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from pathlib import Path
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 
 # ==========================================
@@ -42,6 +41,8 @@ from app.models.subscription.subscription_payment import SubscriptionPayment
 from app.models.subscription.video_history import VideoHistory
 from app.models.subscription.notification import Notification
 from app.models.learning_session import LearningSession
+from app.models.learning_reminder_email import LearningReminderEmail
+from app.services.learning_reminder_delivery import learning_reminder_lifespan
 
 
 # ==========================================
@@ -125,7 +126,11 @@ for folder in [
 # DATABASE TABLE CREATION
 # ==========================================
 
-Base.metadata.create_all(bind=engine)
+# The reminder outbox is created only by its explicit Alembic migration.
+Base.metadata.create_all(
+    bind=engine,
+    tables=[table for table in Base.metadata.sorted_tables if table is not LearningReminderEmail.__table__],
+)
 
 
 # ==========================================
@@ -136,6 +141,7 @@ app = FastAPI(
     title="MindSpring API",
     description="MindSpring Backend API",
     version="1.0.0",
+    lifespan=learning_reminder_lifespan,
 )
 
 
@@ -153,20 +159,6 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-)
-
-
-# ==========================================
-# SERVE ALL UPLOADED FILES
-# ==========================================
-
-app.mount(
-    "/uploads",
-    StaticFiles(
-        directory=str(UPLOAD_DIR),
-        check_dir=True
-    ),
-    name="uploads",
 )
 
 
@@ -222,37 +214,4 @@ def home():
         "upload_directory": str(UPLOAD_DIR),
         "video_directory": str(VIDEO_UPLOAD_DIR),
         "question_directory": str(QUESTION_UPLOAD_DIR),
-    }
-
-
-# ==========================================
-# VIDEO FILE CHECK
-# ==========================================
-
-@app.get("/check-video/{filename}")
-def check_video(filename: str):
-
-    if Path(filename).name != filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid filename",
-        )
-
-    video_path = VIDEO_UPLOAD_DIR / filename
-
-    if not video_path.is_file():
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "message": "Video file not found",
-                "expected_path": str(video_path),
-                "filename": filename,
-            },
-        )
-
-    return {
-        "success": True,
-        "message": "Video file found",
-        "video_url": f"/uploads/videos/{filename}",
-        "file_size": video_path.stat().st_size,
     }

@@ -1,7 +1,7 @@
 import os
 import secrets
 import uuid
-from pathlib import Path
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -10,6 +10,8 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Header,
+    Request,
     status,
     File,
     UploadFile,
@@ -21,6 +23,7 @@ from google.auth.exceptions import GoogleAuthError
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field, EmailStr
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.models.user import User
@@ -36,6 +39,8 @@ from app.schemas.user import (
 )
 
 from app.services.email_service import send_otp_email
+from app.services.lesson_access_service import validate_child_media
+from app.services.media_service import serve_protected_media, upload_media
 from app.services.subscription_service import assign_free_subscription
 
 
@@ -543,7 +548,7 @@ def forgot_password(
     db.commit()
 
     try:
-        send_otp_email(email, otp)
+        send_otp_email(email, otp, expiry_minutes=RESET_OTP_EXPIRE_MINUTES)
 
     except Exception:
         db.delete(new_otp)
@@ -906,14 +911,6 @@ def update_parent_profile(
 # PARENT PROFILE - UPLOAD PROFILE IMAGE
 # ==========================================
 
-APP_DIR = Path(__file__).resolve().parents[1]
-
-PROFILE_IMAGE_DIR = (
-    APP_DIR / "uploads" / "profile_images"
-)
-
-PROFILE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-
 MAX_PROFILE_IMAGE_SIZE = 5 * 1024 * 1024
 
 ALLOWED_IMAGE_TYPES = {
@@ -962,11 +959,10 @@ async def upload_parent_profile_image(
             detail="Only JPG, PNG and WEBP images are allowed.",
         )
 
-    image_bytes = await file.read(
-        MAX_PROFILE_IMAGE_SIZE + 1
-    )
-
-    await file.close()
+    try:
+        image_bytes = await file.read(MAX_PROFILE_IMAGE_SIZE + 1)
+    finally:
+        await file.close()
 
     if not image_bytes:
         raise HTTPException(
@@ -990,25 +986,18 @@ async def upload_parent_profile_image(
 
     filename = f"{uuid.uuid4().hex}{extension}"
 
-    destination = PROFILE_IMAGE_DIR / filename
-
-    try:
-        with destination.open("wb") as image_file:
-            image_file.write(image_bytes)
-
-        old_image_url = current_user.profile_image
-
-        current_user.profile_image = (
-            f"/uploads/profile_images/{filename}"
+    with BytesIO(image_bytes) as stream:
+        reference = await run_in_threadpool(
+            upload_media, stream, filename, folder="profile_images",
+            resource_type="image", protected=True,
         )
 
+    try:
+        current_user.profile_image = reference
         db.commit()
         db.refresh(current_user)
 
     except Exception:
-        if destination.exists():
-            destination.unlink()
-
         db.rollback()
 
         raise HTTPException(
@@ -1016,20 +1005,16 @@ async def upload_parent_profile_image(
             detail="Unable to upload profile image. Please try again.",
         )
 
-    # Delete the previous image only if it belongs to this upload folder.
-    if (
-        old_image_url
-        and old_image_url.startswith("/uploads/profile_images/")
-    ):
-
-        old_filename = Path(old_image_url).name
-
-        old_image_path = PROFILE_IMAGE_DIR / old_filename
-
-        if old_image_path.is_file():
-            try:
-                old_image_path.unlink()
-            except OSError:
-                pass
-
     return current_user
+
+
+@router.api_route("/media/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+def get_protected_media(
+    token: str,
+    request: Request,
+    byte_range: str | None = Header(None, alias="Range"),
+    db: Session = Depends(get_db, scope="function"),
+):
+    return serve_protected_media(
+        token, request.method, byte_range, authorize_child=lambda claims: validate_child_media(db, claims)
+    )

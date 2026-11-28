@@ -1,14 +1,24 @@
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.routers.parent import get_current_parent
 from app.models.user import User
+from app.models.subscription.parent_subscription import ParentSubscription
 from app.models.subscription.subscription_credit import SubscriptionCredit
+from app.models.subscription.subscription_payment import SubscriptionPayment
+from app.models.subscription.subscription_plan import SubscriptionPlan
+from app.schemas.subscription.subscription_payment import (
+    ManageSubscriptionRequest,
+    ParentTransactionResponse,
+)
 
 from app.services.subscription_service import (
+    PaidSubscriptionNotFound,
     get_active_subscription,
+    manage_paid_subscription,
 )
 
 
@@ -16,6 +26,72 @@ router = APIRouter(
     prefix="/subscriptions",
     tags=["Parent Subscription"],
 )
+
+
+@router.get("/my-transactions/", response_model=list[ParentTransactionResponse])
+def get_my_transactions(
+    db: Session = Depends(get_db),
+    current_parent: User = Depends(get_current_parent),
+):
+    payment = SubscriptionPayment
+    subscription = ParentSubscription
+    purchase_date = case(
+        (payment.status == "SUCCESS", func.coalesce(payment.verified_at, payment.created_at)),
+    )
+    statement = (
+        select(
+            payment.payment_id,
+            subscription.subscription_id,
+            SubscriptionPlan.plan_name,
+            purchase_date.label("purchase_date"),
+            payment.created_at,
+            payment.amount_lkr,
+            payment.currency,
+            payment.status.label("payment_status"),
+            subscription.status.label("subscription_status"),
+            subscription.expires_at,
+            SubscriptionCredit.remaining_credits,
+        )
+        .select_from(payment)
+        .outerjoin(
+            subscription,
+            and_(
+                payment.subscription_id == subscription.subscription_id,
+                payment.parent_id == subscription.parent_id,
+            ),
+        )
+        .outerjoin(SubscriptionPlan, subscription.plan_id == SubscriptionPlan.plan_id)
+        .outerjoin(SubscriptionCredit, subscription.subscription_id == SubscriptionCredit.subscription_id)
+        .where(payment.parent_id == current_parent.user_id)
+        .order_by(func.coalesce(purchase_date, payment.created_at).desc(), payment.payment_id.desc())
+    )
+    return db.execute(statement).mappings().all()
+
+
+@router.post("/my-subscription/{subscription_id}/manage/")
+def manage_my_subscription(
+    subscription_id: int,
+    request: ManageSubscriptionRequest,
+    db: Session = Depends(get_db),
+    current_parent: User = Depends(get_current_parent),
+):
+    try:
+        updated_status = manage_paid_subscription(
+            db,
+            current_parent.user_id,
+            subscription_id,
+            request.action,
+            request.expected_active_subscription_id,
+        )
+        db.commit()
+    except PaidSubscriptionNotFound as exc:
+        db.rollback()
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+    return {"subscription_id": subscription_id, "status": updated_status}
 
 
 # ==========================================
@@ -51,6 +127,7 @@ def get_my_subscription(
     # Get credit balance.
     credit = (
         db.query(SubscriptionCredit)
+        # filter endaa condition kudukuthu
         .filter(
             SubscriptionCredit.subscription_id
             == subscription.subscription_id

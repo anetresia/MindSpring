@@ -7,11 +7,10 @@ import {
   updateParentProfile,
   uploadParentProfileImage,
 } from "../../api";
+import useParentProfileImage from "./useParentProfileImage";
 
 import "../../styles/parent-dashboard/parent-profile.css";
 import "../../styles/parent-dashboard/profile-dropdown.css";
-
-const API_BASE_URL = "https://mindspring-production.up.railway.app";
 
 function getInitials(name) {
   return (name || "Parent")
@@ -21,21 +20,6 @@ function getInitials(name) {
     .slice(0, 2)
     .map((word) => word.charAt(0).toUpperCase())
     .join("");
-}
-
-function getImageUrl(imagePath) {
-  if (!imagePath) return "";
-
-  if (
-    imagePath.startsWith("http://") ||
-    imagePath.startsWith("https://")
-  ) {
-    return imagePath;
-  }
-
-  return `${API_BASE_URL}${
-    imagePath.startsWith("/") ? imagePath : `/${imagePath}`
-  }`;
 }
 
 function ParentProfile({ onProfileUpdate, onLogout }) {
@@ -59,12 +43,10 @@ function ParentProfile({ onProfileUpdate, onLogout }) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const [imageLoadError, setImageLoadError] = useState(false);
-
   // Logout confirmation state
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
-  const imageUrl = getImageUrl(profile.profile_image);
+  const { src: imageUrl, onError: handleAvatarError } = useParentProfileImage(profile.profile_image);
 
   // ========================================
   // LOAD PARENT PROFILE
@@ -90,8 +72,6 @@ function ParentProfile({ onProfileUpdate, onLogout }) {
         name: updatedProfile.name,
         phone: updatedProfile.phone,
       });
-
-      setImageLoadError(false);
 
       onProfileUpdate?.(updatedProfile);
     } catch (err) {
@@ -222,8 +202,6 @@ function ParentProfile({ onProfileUpdate, onLogout }) {
 
       setProfile(updatedProfile);
 
-      setImageLoadError(false);
-
       onProfileUpdate?.(updatedProfile);
 
       setSuccess("Profile image updated successfully.");
@@ -329,22 +307,13 @@ function ParentProfile({ onProfileUpdate, onLogout }) {
 
           <div className="profile-large-avatar">
 
-            {imageUrl && !imageLoadError ? (
+            {imageUrl ? (
               <img
                 key={imageUrl}
                 src={imageUrl}
                 alt="Parent profile"
-                onLoad={() => {
-                  setImageLoadError(false);
-                }}
-                onError={() => {
-                  console.error(
-                    "Unable to load profile image:",
-                    imageUrl
-                  );
-
-                  setImageLoadError(true);
-                }}
+                referrerPolicy="no-referrer"
+                onError={handleAvatarError}
               />
             ) : (
               <span>

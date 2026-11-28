@@ -1,5 +1,5 @@
 
-export const API_URL = "https://mindspring-production.up.railway.app";
+export const API_URL = (import.meta.env.VITE_API_URL?.trim() || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 // ========================================
 // GET SAVED ACCESS TOKEN
@@ -506,7 +506,24 @@ export async function removeChildSelectedTopic(childId, topicId) {
 export async function getParentProfile() {
   return apiRequest("/auth/me", {
     method: "GET",
+    cache: "no-store",
   });
+}
+
+export function isProtectedProfileImage(source) {
+  if (!source) return false;
+  try {
+    return new URL(source, API_URL).pathname.startsWith("/auth/media/");
+  } catch {
+    return false;
+  }
+}
+
+export function withoutProtectedProfileImage(user) {
+  if (!isProtectedProfileImage(user?.profile_image)) return user;
+  const details = { ...user };
+  delete details.profile_image;
+  return details;
 }
 
 export async function updateParentProfile(profileData) {
@@ -546,6 +563,13 @@ export async function getChildTopicLessons(childId, topicId) {
     {
       method: "GET",
     }
+  );
+}
+
+export function getChildLessonPlayback(childId, lessonId, signal) {
+  return apiRequest(
+    `/admin/lessons/child/${encodeURIComponent(childId)}/lessons/${encodeURIComponent(lessonId)}/playback`,
+    { signal, cache: "no-store" }
   );
 }
 
@@ -813,6 +837,20 @@ export async function getMySubscription() {
   });
 }
 
+export function getMyTransactions(signal) {
+  return apiRequest("/subscriptions/my-transactions/", { signal });
+}
+
+export function manageMySubscription(subscriptionId, action, expectedActiveSubscriptionId) {
+  return apiRequest(`/subscriptions/my-subscription/${encodeURIComponent(subscriptionId)}/manage/`, {
+    method: "POST",
+    body: JSON.stringify({
+      action,
+      expected_active_subscription_id: expectedActiveSubscriptionId,
+    }),
+  });
+}
+
 // ========================================
 // SUBSCRIPTION - CREATE STRIPE CHECKOUT
 // ========================================
@@ -1057,4 +1095,17 @@ export async function getAdminSubscribers() {
   return apiRequest("/admin/subscriptions/subscribers", {
     method: "GET",
   });
+}
+
+export async function getAdminTransactions({ search = "", status = "", signal } = {}) {
+  const query = new URLSearchParams();
+  if (search.trim()) query.set("search", search.trim());
+  if (status) query.set("status", status);
+
+  const suffix = query.size ? `?${query}` : "";
+  return apiRequest(`/admin/subscriptions/transactions${suffix}`, { signal });
+}
+
+export function getAdminSubscriptionOverview() {
+  return apiRequest("/admin/subscriptions/overview");
 }

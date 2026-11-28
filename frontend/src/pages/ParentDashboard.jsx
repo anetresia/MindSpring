@@ -9,6 +9,7 @@ import {
   getRecentActivities,
   getParentDashboardStats,
   getMySubscription,
+  withoutProtectedProfileImage,
 } from "../api";
 
 import ParentSidebar from "../components/parent-dashboard/ParentSidebar";
@@ -20,6 +21,7 @@ import LearningPreferences from "../components/parent-dashboard/LearningPreferen
 import TopicSelection from "../components/parent-dashboard/TopicSelection";
 import Rewards from "../components/parent-dashboard/Rewards";
 import Subscription from "../components/parent-dashboard/Subscription";
+import Transactions from "../components/parent-dashboard/Transactions";
 import { useStripeCheckoutReturn } from "../components/parent-dashboard/useStripeCheckoutReturn";
 
 import parentDashboardBg from "../assets/parent-dashboard-bg.png";
@@ -47,7 +49,7 @@ function ParentDashboard() {
   }
 
   // STATES
-  const [parentData, setParentData] = useState(parent || {});
+  const [parentData, setParentData] = useState(() => withoutProtectedProfileImage(parent) || {});
   const stripeOutcome = new URLSearchParams(location.search).get("stripe");
   const [activeMenu, setActiveMenu] = useState(() =>
     stripeOutcome === "success" || stripeOutcome === "cancelled" ? "Subscription" : "Dashboard"
@@ -228,6 +230,17 @@ function ParentDashboard() {
 
   // INITIAL DATA LOADING
   useEffect(() => {
+    for (const storage of [sessionStorage, localStorage]) {
+      try {
+        const stored = storage.getItem("user");
+        if (!stored) continue;
+        const user = JSON.parse(stored);
+        const safeUser = withoutProtectedProfileImage(user);
+        if (safeUser !== user) storage.setItem("user", JSON.stringify(safeUser));
+      } catch {
+        // Profile loading still works if saved details cannot be read.
+      }
+    }
     loadChildren();
     loadRewardTotals();
     loadRecentActivities();
@@ -284,7 +297,7 @@ function ParentDashboard() {
     navigate(`/child-dashboard/${childId}`, {
       state: {
         child,
-        parent: parentDetails,
+        parent: withoutProtectedProfileImage(parentDetails),
       },
     });
   }
@@ -342,10 +355,10 @@ function ParentDashboard() {
         try {
           storage.setItem(
             "user",
-            JSON.stringify({
+            JSON.stringify(withoutProtectedProfileImage({
               ...JSON.parse(stored),
               ...updatedProfile,
-            })
+            }))
           );
         } catch (error) {
           console.error(
@@ -478,6 +491,15 @@ function ParentDashboard() {
             />
           )}
 
+          {activeMenu === "Transactions" && (
+            <Transactions
+              subscriptionData={subscriptionData}
+              subscriptionLoading={subscriptionLoading}
+              subscriptionError={subscriptionError}
+              refreshSubscription={loadSubscription}
+            />
+          )}
+
           {/* PARENT PROFILE */}
 
           {activeMenu === "Profile" && (
@@ -495,6 +517,7 @@ function ParentDashboard() {
             activeMenu !== "Life Skill Topics" &&
             activeMenu !== "Rewards" &&
             activeMenu !== "Subscription" &&
+            activeMenu !== "Transactions" &&
             activeMenu !== "Profile" && (
               <div className="dashboard-content">
                 <h2>{activeMenu}</h2>

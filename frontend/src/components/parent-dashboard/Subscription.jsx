@@ -8,6 +8,7 @@ import {
 } from "../../api";
 
 import { pendingSubscriptionKey } from "./useStripeCheckoutReturn";
+import Transactions from "./Transactions";
 import "../../styles/parent-dashboard/subscription.css";
 
 function Subscription({
@@ -244,6 +245,14 @@ function Subscription({
             </div>
           </div>
         )}
+
+        <Transactions
+          purchasedOnly
+          subscriptionData={subscriptionData}
+          subscriptionLoading={subscriptionLoading}
+          subscriptionError={subscriptionError}
+          refreshSubscription={refreshSubscription}
+        />
 
         {/* AVAILABLE PLANS HEADING */}
         <div className="subscription-section-heading">

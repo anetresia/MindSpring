@@ -1,9 +1,11 @@
 
 from datetime import datetime, timezone
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.child import Child
+from app.models.user import User
 from app.models.subscription.subscription_plan import SubscriptionPlan
 from app.models.subscription.parent_subscription import ParentSubscription
 from app.models.subscription.subscription_credit import SubscriptionCredit
@@ -286,6 +288,7 @@ def get_active_subscription(
     db: Session,
     parent_id: int,
     lock: bool = False,
+    mark_expired: bool = True,
 ):
     """
     Return the parent's active, non-expired subscription.
@@ -302,6 +305,8 @@ def get_active_subscription(
 
     if lock:
         query = query.with_for_update()
+        if not mark_expired:
+            query = query.populate_existing()
 
     subscription = query.first()
 
@@ -312,8 +317,9 @@ def get_active_subscription(
         subscription.expires_at is not None
         and subscription.expires_at <= get_current_time()
     ):
-        subscription.status = "EXPIRED"
-        db.flush()
+        if mark_expired:
+            subscription.status = "EXPIRED"
+            db.flush()
         return None
 
     return subscription
@@ -793,6 +799,99 @@ def create_stripe_payment(
 
 
 # ==========================================
+# PAID SUBSCRIPTION MANAGEMENT
+# ==========================================
+
+class PaidSubscriptionNotFound(LookupError):
+    pass
+
+
+def lock_parent_subscriptions(db: Session, parent_id: int):
+    # A stable lock is available even when the parent has no active subscription.
+    parent = db.query(User.user_id).filter(User.user_id == parent_id).with_for_update().first()
+    if parent is None:
+        raise ValueError("Parent account was not found.")
+
+
+def manage_paid_subscription(
+    db: Session,
+    parent_id: int,
+    subscription_id: int,
+    action: str,
+    expected_active_subscription_id: int | None,
+):
+    lock_parent_subscriptions(db, parent_id)
+    paid = (
+        db.query(SubscriptionPayment.payment_id)
+        .filter(
+            SubscriptionPayment.subscription_id == subscription_id,
+            SubscriptionPayment.parent_id == parent_id,
+            SubscriptionPayment.status == "SUCCESS",
+            SubscriptionPayment.amount_lkr > 0,
+        )
+        .with_for_update()
+        .first()
+    )
+    if paid is None:
+        raise PaidSubscriptionNotFound("Purchased subscription was not found.")
+
+    subscriptions = (
+        db.query(ParentSubscription)
+        .filter(
+            ParentSubscription.parent_id == parent_id,
+            or_(
+                ParentSubscription.subscription_id == subscription_id,
+                ParentSubscription.status == "ACTIVE",
+            ),
+        )
+        .order_by(ParentSubscription.subscription_id)
+        .populate_existing()
+        .with_for_update()
+        .all()
+    )
+    target = next((item for item in subscriptions if item.subscription_id == subscription_id), None)
+    if target is None:
+        raise PaidSubscriptionNotFound("Purchased subscription was not found.")
+
+    now = get_current_time()
+    if target.expires_at is not None and target.expires_at <= now:
+        raise ValueError("This subscription has expired.")
+
+    if action == "cancel":
+        if target.status != "ACTIVE":
+            raise ValueError("Only an active paid subscription can be cancelled.")
+        target.status = "CANCELLED"
+        return target.status
+
+    if target.status != "CANCELLED":
+        raise ValueError("Only a cancelled paid subscription can be restored.")
+
+    active = [item for item in subscriptions if item.status == "ACTIVE"]
+    usable = [item for item in active if item.expires_at is None or item.expires_at > now]
+    if action == "switch":
+        if len(usable) != 1 or usable[0].subscription_id != expected_active_subscription_id:
+            raise ValueError("Your active plan changed. Refresh before switching plans.")
+    elif usable:
+        raise ValueError("You already have an active plan. Confirm a plan switch instead.")
+
+    credit = (
+        db.query(SubscriptionCredit)
+        .filter(SubscriptionCredit.subscription_id == subscription_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if credit is None or credit.remaining_credits <= 0:
+        raise ValueError("This subscription has no remaining credits.")
+
+    validate_plan_child_count(db=db, parent_id=parent_id, plan=target.plan)
+    for item in active:
+        item.status = "CANCELLED" if item in usable else "EXPIRED"
+    target.status = "ACTIVE"
+    return target.status
+
+
+# ==========================================
 # STRIPE PAYMENT - ACTIVATE VERIFIED CHECKOUT
 # ==========================================
 
@@ -802,6 +901,7 @@ def complete_stripe_payment(
     amount_total: int,
     currency: str,
     payment_status: str,
+    parent_id: int,
 ):
     """
     Activate a subscription only after the router has verified
@@ -814,12 +914,15 @@ def complete_stripe_payment(
     if not checkout_session_id:
         raise ValueError("Stripe Checkout Session ID is required.")
 
+    lock_parent_subscriptions(db, parent_id)
     payment = (
         db.query(SubscriptionPayment)
         .filter(
             SubscriptionPayment.provider == "STRIPE",
             SubscriptionPayment.provider_payment_id == checkout_session_id,
+            SubscriptionPayment.parent_id == parent_id,
         )
+        .populate_existing()
         .with_for_update()
         .first()
     )
@@ -872,6 +975,7 @@ def complete_stripe_payment(
             ParentSubscription.parent_id == payment.parent_id,
             ParentSubscription.status == "PENDING",
         )
+        .populate_existing()
         .with_for_update()
         .first()
     )
@@ -908,6 +1012,7 @@ def complete_stripe_payment(
             ParentSubscription.parent_id == payment.parent_id,
             ParentSubscription.status == "ACTIVE",
         )
+        .populate_existing()
         .with_for_update()
         .all()
     )

@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models.user import User
 from app.models.child import Child
 from app.routers.auth import get_current_admin
+from app.services.media_service import profile_image_url
 
 
 # ==========================================
@@ -71,7 +72,7 @@ def parent_data(parent: User):
         "name": parent.name,
         "email": parent.email,
         "phone": parent.phone,
-        "profile_image": parent.profile_image,
+        "profile_image": profile_image_url(parent.profile_image),
         "role": parent.role,
         "created_at": parent.created_at,
     }

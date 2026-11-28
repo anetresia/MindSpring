@@ -85,3 +85,26 @@ class SubscriptionPaymentListResponse(BaseModel):
     payments: list[SubscriptionPaymentResponse]
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ParentTransactionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    payment_id: int
+    subscription_id: int | None
+    plan_name: str | None
+    purchase_date: datetime | None
+    created_at: datetime
+    amount_lkr: Decimal
+    currency: str
+    payment_status: Literal["SUCCESS", "PENDING", "FAILED", "CANCELLED"]
+    subscription_status: Literal["ACTIVE", "PENDING", "CANCELLED", "EXPIRED"] | None
+    expires_at: datetime | None
+    remaining_credits: int | None
+
+
+class ManageSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["cancel", "reactivate", "switch"]
+    expected_active_subscription_id: int | None = Field(default=None, gt=0)
