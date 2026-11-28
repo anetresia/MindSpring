@@ -467,7 +467,7 @@ export async function getChildSelectedTopics(childId) {
   }
 
   return apiRequest(
-    `/parent/children/${encodeURIComponent(childId)}/selected-topics`,
+    `/parent/children/${encodeURIComponent(childId)}/selected-topics/`,
     { method: "GET" }
   );
 }
@@ -478,7 +478,7 @@ export async function addChildSelectedTopic(childId, topicId) {
   }
 
   return apiRequest(
-    `/parent/children/${encodeURIComponent(childId)}/selected-topics`,
+    `/parent/children/${encodeURIComponent(childId)}/selected-topics/`,
     {
       method: "POST",
       body: JSON.stringify({
