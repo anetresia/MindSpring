@@ -26,6 +26,24 @@ const initialFormData = {
   learningMethod: "",
 };
 
+const registrationDateFormatter = new Intl.DateTimeFormat("en", {
+  timeZone: "Asia/Colombo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function isEligibleRegistrationAge(dateOfBirth, now = new Date()) {
+  const today = Object.fromEntries(
+    registrationDateFormatter.formatToParts(now).map(({ type, value }) => [type, value])
+  );
+  const [year, month, day] = dateOfBirth.split("-");
+  const birthdayPending = `${today.month}-${today.day}` < `${month}-${day}`;
+  const age = Number(today.year) - Number(year) - Number(birthdayPending);
+
+  return age >= 5 && age <= 10;
+}
+
 function MyChildren({
   children = [],
   setChildren,
@@ -64,6 +82,20 @@ function MyChildren({
       String(today.getMonth() + 1).padStart(2, "0"),
       String(today.getDate()).padStart(2, "0"),
     ].join("-");
+  }
+
+  function validateDateOfBirth() {
+    if (editingChildId === null) {
+      if (!isEligibleRegistrationAge(formData.date_of_birth)) {
+        setError("MindSpring is designed for children aged 5 to 10 years.");
+        return false;
+      }
+    } else if (formData.date_of_birth > getTodayString()) {
+      setError("Date of birth cannot be in the future.");
+      return false;
+    }
+
+    return true;
   }
 
   function getChildImage(child) {
@@ -219,10 +251,7 @@ function MyChildren({
         return;
       }
 
-      if (formData.date_of_birth > getTodayString()) {
-        setError("Date of birth cannot be in the future.");
-        return;
-      }
+      if (!validateDateOfBirth()) return;
 
       if (!formData.daily_learning_limit) {
         setError("Please select a daily learning time limit.");
@@ -290,10 +319,7 @@ function MyChildren({
       return;
     }
 
-    if (formData.date_of_birth > getTodayString()) {
-      setError("Date of birth cannot be in the future.");
-      return;
-    }
+    if (!validateDateOfBirth()) return;
 
     if (
       editingChildId !== null &&

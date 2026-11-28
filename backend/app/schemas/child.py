@@ -1,7 +1,12 @@
 
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
+
+
+CHILD_REGISTRATION_TIMEZONE = ZoneInfo("Asia/Colombo")
 
 
 # Create Child Request
@@ -32,6 +37,20 @@ class ChildCreate(BaseModel):
 
         if not value:
             raise ValueError("Child name is required")
+
+        return value
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def validate_registration_age(cls, value: date) -> date:
+        today = datetime.now(CHILD_REGISTRATION_TIMEZONE).date()
+        age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
+
+        if not 5 <= age <= 10:
+            raise PydanticCustomError(
+                "child_registration_age",
+                "MindSpring is designed for children aged 5 to 10 years.",
+            )
 
         return value
 
