@@ -16,7 +16,7 @@ class EmailDeliveryError(Exception):
         self.retryable = retryable
         self.uncertain = uncertain
 
-
+# mail brevo ku change panniyaachu 
 def _send_email(receiver_email: str, subject: str, body: str) -> tuple[datetime, str]:
     key = os.getenv("BREVO_API_KEY")
     sender_email = os.getenv("BREVO_SENDER_EMAIL")
